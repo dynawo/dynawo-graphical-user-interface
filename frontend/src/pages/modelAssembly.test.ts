@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildConnections, candidateGroups, extvarNeed, failureHints, filesToWrite, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
-  removeUnit, renameUnit, renameUnits, savedState, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
+  removeUnit, renameUnit, renameUnits, savedState, searchXml, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
   type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row, type SavedModel,
 } from './modelAssembly'
 
@@ -254,5 +254,15 @@ describe('state of a saved model', () => {
     expect(savedState(saved({ state: 'not_here', others: ['/d1'] })).help).toBe('Compiled with /d1')
     expect(savedState(saved({ state: 'not_here' })).help).toContain('No longer')
     expect(savedState(saved({})).label).toBe('not compiled')
+  })
+})
+
+describe('assemblies of a folder', () => {
+  const xml = (name: string, ...models: string[]) => ({ path: '', name, models, connections: 0, in_dynawo: false })
+
+  it('are searched by their name and the names of their models', () => {
+    const models = [xml('GenA', 'P.Gen', 'P.St4b'), xml('GenB', 'P.Gen', 'St4b.Other')]
+    expect(searchXml(models, 'gen ST4B').map(m => m.name)).toEqual(['GenA'])
+    expect(searchXml(models, '')).toHaveLength(2)
   })
 })

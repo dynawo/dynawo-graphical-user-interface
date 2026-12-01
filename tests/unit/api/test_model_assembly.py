@@ -455,3 +455,90 @@ def test_model_being_compiled_is_not_deleted(client, dynawo, saved_dir):
     assert client.delete("/api/model-assembly/saved/New").status_code == 409
     client.post("/api/model-assembly/compile/cancel")
     assert client.delete("/api/model-assembly/saved/New").status_code == 200
+
+
+# ── Opening a file ───────────────────────────────────────────────────────────
+
+def _write_xml(path, *names: str, extra: str = "") -> str:
+    models = "".join(f'''<dyn:modelicaModel id="{name}"{extra}>
+      <dyn:unitDynamicModel id="gen" name="Dynawo.Gen" initName="Dynawo.Gen_INIT"/>
+      <dyn:unitDynamicModel id="reg" name="Dynawo.Reg"/>
+      <dyn:connect id1="reg" var1="efdPu" id2="gen" var2="efdPu"/></dyn:modelicaModel>''' for name in names)
+    path.write_text(f'<dyn:dynamicModelsArchitecture xmlns:dyn="http://www.rte-france.com/dynawo">{models}'
+                    '</dyn:dynamicModelsArchitecture>')
+    return str(path)
+
+
+def _open_xml(client, path: str, name: str | None = None):
+    return client.post("/api/model-assembly/open-xml", json={"path": path, "name": name})
+
+
+def test_file_is_opened_with_its_connections_and_a_free_name(client, dynawo, tmp_path):
+    answer = _open_xml(client, _write_xml(tmp_path / "Taken.xml", "Taken")).json()
+    draft = answer["draft"]
+    assert (draft["name"], draft["saved"], answer["left_out"]) == ("Taken_2", None, [])
+    assert [u["init"] for u in draft["units"]] == ["Dynawo.Gen_INIT", None]
+    assert draft["choices"]["reg.UsPu"] is None and draft["manual"] == []
+    assert client.get("/api/model-assembly/draft").json() == draft
+
+
+def test_what_a_file_loses_is_told(client, dynawo, tmp_path):
+    answer = _open_xml(client, _write_xml(tmp_path / "a.xml", "A", extra=' useAliasing="false"')).json()
+    assert "useAliasing" in answer["left_out"][0]
+
+
+def test_file_with_several_models(client, dynawo, tmp_path):
+    path = _write_xml(tmp_path / "a.xml", "A", "B")
+    answer = _open_xml(client, path).json()
+    assert (answer["models"], answer["draft"]) == (["A", "B"], None)
+    assert client.get("/api/model-assembly/draft").json() is None
+    assert _open_xml(client, path, "B").json()["draft"]["name"] == "B"
+
+
+def test_file_with_a_model_that_is_not_in_the_folder(client, dynawo, tmp_path):
+    path = tmp_path / "a.xml"
+    path.write_text(open(_write_xml(path, "A")).read().replace("Dynawo.Reg", "Dynawo.Ghost"))
+    draft = _open_xml(client, str(path)).json()["draft"]
+    assert [u["model"] for u in draft["units"]] == ["Dynawo.Gen", "Dynawo.Ghost"]
+    assert draft["manual"] == [CONNECT]
+
+
+@pytest.mark.parametrize("content", [None, "not xml", "<a/>"])
+def test_file_that_cannot_be_opened(client, dynawo, tmp_path, content):
+    if content is not None:
+        (tmp_path / "a.xml").write_text(content)
+    response = _open_xml(client, str(tmp_path / "a.xml"))
+    assert response.status_code == 422 and "a.xml cannot be opened" in response.json()["detail"]
+    assert _open_xml(client, str(tmp_path)).status_code == 422
+
+
+def test_file_too_big(client, dynawo, tmp_path, monkeypatch):
+    monkeypatch.setattr("api.routers.model_assembly._MAX_XML_SIZE", 10)
+    assert "too big" in _open_xml(client, _write_xml(tmp_path / "a.xml", "A")).json()["detail"]
+
+
+def _xml_folder(client, path):
+    return client.post("/api/model-assembly/xml-folder", json={"path": str(path)})
+
+
+def test_assemblies_of_a_folder(client, dynawo, tmp_path):
+    folder = tmp_path / "xml"
+    (folder / "sub").mkdir(parents=True)
+    _write_xml(folder / "b.xml", "B1", "B2")
+    _write_xml(folder / "A.dyd", "Taken")
+    _write_xml(folder / "sub" / "c.xml", "C")
+    (folder / "jobs.xml").write_text("<jobs/>")
+    (folder / "Lib.desc.xml").write_text("<model/>")
+    (folder / "notes.txt").write_text("")
+    answer = _xml_folder(client, folder).json()
+    assert [(m["name"], m["in_dynawo"]) for m in answer["models"]] == [("Taken", True), ("B1", False), ("B2", False)]
+    assert answer["models"][0]["models"] == ["Dynawo.Gen", "Dynawo.Reg"] and answer["models"][0]["connections"] == 1
+    assert answer["ignored"] == ["jobs.xml"]
+    assert _open_xml(client, answer["models"][2]["path"], "B2").json()["draft"]["name"] == "B2"
+
+
+def test_folder_that_cannot_be_listed(client, dynawo, tmp_path, monkeypatch):
+    assert _xml_folder(client, tmp_path / "none").status_code == 422
+    monkeypatch.setattr("api.routers.model_assembly._MAX_XML_FILES", 0)
+    _write_xml(tmp_path / "a.xml", "A")
+    assert "too many" in _xml_folder(client, tmp_path).json()["detail"]

@@ -257,19 +257,65 @@ def to_xml(assembly: Assembly) -> bytes:
     return etree.tostring(root, pretty_print=True, xml_declaration=True, encoding="UTF-8")
 
 
-def from_xml(content: bytes) -> Assembly:
-    """The first assembly of an XML; raises ValueError when there is none."""
+@dataclass
+class ReadAssembly:
+    """An assembly read from an XML, with what could not be taken from it."""
+    assembly: Assembly
+    left_out: list[str] = field(default_factory=list)
+
+
+def _tag(element) -> str:
+    return etree.QName(element).localname if isinstance(element.tag, str) else ""
+
+
+def _children(element, *names: str) -> list:
+    return [c for c in element if _tag(c) in names]
+
+
+def _connection(element) -> Connection:
+    return Connection(*(element.get(a, "") for a in ("id1", "var1", "id2", "var2")))
+
+
+def _read_model(model, connectors: dict[str, list]) -> ReadAssembly:
+    units = [Unit(u.get("id", ""), u.get("name", ""), u.get("initName")) for u in _children(model, "unitDynamicModel")]
+    read = ReadAssembly(Assembly(model.get("id", ""), units))
+    lists = {"connect": read.assembly.connects, "initConnect": read.assembly.init_connects}
+    for element in _children(model, "connect", "initConnect"):
+        lists[_tag(element)].append(_connection(element))
+    for macro in _children(model, "macroConnect"):
+        name, ends = macro.get("connector", ""), (macro.get("id1", ""), macro.get("id2", ""))
+        pairs = [(_tag(c), c.get("var1", ""), c.get("var2", "")) for c in connectors.get(name, [])]
+        if not pairs or any("@" in var for _, *both in pairs for var in both):
+            read.left_out.append(f"the connections of the macroConnect '{name}' between '{ends[0]}' and '{ends[1]}'")
+            continue
+        for kind, var1, var2 in pairs:
+            lists[kind].append(Connection(ends[0], var1, ends[1], var2))
+    for attribute in ("useAliasing", "generateCalculatedVariables"):
+        if model.get(attribute, "true").strip() in ("false", "0"):
+            read.left_out.append(f"the option {attribute}=\"false\"")
+    if _children(model, "staticRef", "macroStaticRef"):
+        read.left_out.append("the static references")
+    for unit in _children(model, "unitDynamicModel"):
+        for attribute in ("moFile", "initFile", "parFile"):
+            if unit.get(attribute):
+                read.left_out.append(f"the {attribute} of '{unit.get('id', '')}': {unit.get(attribute)}")
+    return read
+
+
+def read_assemblies(content: bytes) -> list[ReadAssembly]:
+    """The assemblies of an XML; raises ValueError when there is none."""
     try:
         root = etree.fromstring(content, etree.XMLParser(resolve_entities=False, no_network=True))
     except etree.XMLSyntaxError as exc:
         raise ValueError(f"not an XML file: {exc}") from None
-    model = next(root.iter(f"{{{DYN_NS}}}modelicaModel"), None)
-    if model is None:
-        raise ValueError("no modelicaModel")
+    connectors = {m.get("id", ""): _children(m, "connect", "initConnect")
+                  for m in root.iter() if _tag(m) == "macroConnector"}
+    models = [_read_model(m, connectors) for m in root.iter() if _tag(m) == "modelicaModel"]
+    if not models:
+        raise ValueError("no modelicaModel in it")
+    return models
 
-    def connections(name: str) -> list[Connection]:
-        return [Connection(*(c.get(a, "") for a in ("id1", "var1", "id2", "var2")))
-                for c in model.iter(f"{{{DYN_NS}}}{name}")]
-    units = [Unit(u.get("id", ""), u.get("name", ""), u.get("initName"))
-             for u in model.iter(f"{{{DYN_NS}}}unitDynamicModel")]
-    return Assembly(model.get("id", ""), units, connections("connect"), connections("initConnect"))
+
+def from_xml(content: bytes) -> Assembly:
+    """The first assembly of an XML; raises ValueError when there is none."""
+    return read_assemblies(content)[0].assembly

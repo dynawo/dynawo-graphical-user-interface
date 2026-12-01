@@ -26,6 +26,7 @@ from backend.model_assembly import (
     is_identifier,
     open_inputs,
     propose_ids,
+    read_assemblies,
     to_xml,
 )
 from backend.modelica_inspector import read_instance
@@ -242,3 +243,40 @@ def test_xml_is_read_back(assembly):
 def test_xml_without_assembly(content):
     with pytest.raises(ValueError):
         from_xml(content)
+
+
+def _file(models: str) -> bytes:
+    return f'''<dyn:dynamicModelsArchitecture xmlns:dyn="http://www.rte-france.com/dynawo">
+      <!-- a comment -->{models}
+      <dyn:macroConnector id="plain"><dyn:connect var1="y" var2="u"/><dyn:initConnect var1="y0" var2="u0"/></dyn:macroConnector>
+      <dyn:macroConnector id="indexed"><dyn:connect var1="y_@INDEX@_" var2="u"/></dyn:macroConnector>
+    </dyn:dynamicModelsArchitecture>'''.encode()
+
+
+def test_macro_connections_are_read_as_connections():
+    read, = read_assemblies(_file('''<dyn:modelicaModel id="M">
+      <dyn:connect id1="a" var1="p" id2="b" var2="q"/><dyn:macroConnect connector="plain" id1="a" id2="b"/></dyn:modelicaModel>'''))
+    assert read.assembly.connects == [Connection("a", "p", "b", "q"), Connection("a", "y", "b", "u")]
+    assert read.assembly.init_connects == [Connection("a", "y0", "b", "u0")] and read.left_out == []
+
+
+@pytest.mark.parametrize("content,expected", [
+    ('<dyn:macroConnect connector="indexed" id1="a" id2="b"/>', "macroConnect 'indexed'"),
+    ('<dyn:macroConnect connector="nowhere" id1="a" id2="b"/>', "macroConnect 'nowhere'"),
+    ('<dyn:staticRef var="v" staticVar="p"/>', "static references"),
+    ('<dyn:unitDynamicModel id="a" name="A" moFile="A.mo"/>', "moFile of 'a'"),
+])
+def test_what_is_left_out_is_told(content, expected):
+    read, = read_assemblies(_file(f'<dyn:modelicaModel id="M">{content}</dyn:modelicaModel>'))
+    assert len(read.left_out) == 1 and expected in read.left_out[0]
+
+
+@pytest.mark.parametrize("value,told", [("false", True), ("0", True), ("true", False)])
+def test_options_not_handled_are_told_unless_they_are_the_default(value, told):
+    read, = read_assemblies(_file(f'<dyn:modelicaModel id="M" useAliasing="{value}"/>'))
+    assert bool(read.left_out) is told
+
+
+def test_several_assemblies_in_a_file():
+    found = read_assemblies(_file('<dyn:modelicaModel id="A"/><dyn:modelicaModel id="B"/>'))
+    assert [r.assembly.name for r in found] == ["A", "B"]

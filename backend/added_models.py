@@ -74,6 +74,16 @@ def added_names(ddb: str) -> frozenset[str]:
                      if _digest(os.path.join(ddb, f"{name}.so")) in entry["libraries"])
 
 
+def free_name(ddb: str, name: str) -> str:
+    """A name no model of the ddb has: `name`, else name_2, name_3…"""
+    taken = library_names(ddb)
+    candidate, number = name, 1
+    while candidate in taken:
+        number += 1
+        candidate = f"{name}_{number}"
+    return candidate
+
+
 def check_name(ddb: str, name: str, replace: bool) -> None:
     """Raise when a model of that name cannot be added."""
     if not os.access(ddb, os.W_OK):

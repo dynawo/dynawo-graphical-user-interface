@@ -47,6 +47,21 @@ export interface Draft {
   saved: string | null  // saved model it comes from
 }
 
+// An assembly read from a file; draft is null when there are several models to choose from.
+export interface OpenedXml { models: string[]; draft: Draft | null; left_out: string[] }
+
+export interface XmlModel { path: string; name: string; models: string[]; connections: number; in_dynawo: boolean }
+export interface XmlFolder { folder: string; models: XmlModel[]; ignored: string[] }
+
+/** The assemblies having every searched word in their name or in those of their models. */
+export function searchXml(models: XmlModel[], search: string): XmlModel[] {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean)
+  return models.filter(m => {
+    const text = `${m.name} ${m.models.map(n => n.slice(n.lastIndexOf('.') + 1)).join(' ')}`.toLowerCase()
+    return words.every(w => text.includes(w))
+  })
+}
+
 export const EMPTY_DRAFT: Draft = { name: 'NewModel', units: [], choices: {}, init_choices: {}, manual: [], init_manual: [], saved: null }
 
 export const portKey = (unit: string, variable: string) => `${unit}.${variable}`
