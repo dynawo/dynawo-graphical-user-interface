@@ -44,9 +44,10 @@ export interface Draft {
   name: string; units: Unit[]
   choices: Choices; init_choices: Choices
   manual: Connection[]; init_manual: Connection[]
+  saved: string | null  // saved model it comes from
 }
 
-export const EMPTY_DRAFT: Draft = { name: 'NewModel', units: [], choices: {}, init_choices: {}, manual: [], init_manual: [] }
+export const EMPTY_DRAFT: Draft = { name: 'NewModel', units: [], choices: {}, init_choices: {}, manual: [], init_manual: [], saved: null }
 
 export const portKey = (unit: string, variable: string) => `${unit}.${variable}`
 export const rowKey = (row: Row) => portKey(row.unit, row.connector.name)
@@ -309,3 +310,31 @@ export const variablesToWrite = (variables: EditedVariable[]): ExternalVariable[
 /** Whether a folder is in another, or is that folder. */
 export const isInside = (folder: string, parent: string) =>
   parent !== '' && (folder === parent || folder.startsWith(`${parent}/`))
+
+// ── Result ───────────────────────────────────────────────────────────────────
+
+/** Inputs of the INIT models that nothing gives. */
+export function openInitInputs(rows: Row[], built: Built[]): string[] {
+  const connected = connectedPorts(built)
+  return rows.filter(r => r.connector.direction === 'input').map(rowKey).filter(key => !connected.has(key))
+}
+
+export interface Compilation {
+  name: string; dynawo: string; state: 'running' | 'succeeded' | 'failed' | 'cancelled'
+  stage: string; stages: string[]; elapsed: number; message: string | null; errors: OmcMessage[]
+}
+
+export const STAGE_LABEL: Record<string, string> = {
+  preparing: 'Preparing', translating: 'Modelica to C++', compiling: 'C++ compilation', describing: 'Description', adding: 'Adding',
+}
+
+/** What the user can do about a failed compilation, when the errors do not say. */
+export function failureHints(compilation: Compilation, openInit: string[]): string[] {
+  const unbalanced = compilation.errors.filter(e => e.message.includes('Too few equations'))
+  if (unbalanced.length === 0) return []
+  if (unbalanced.some(e => e.message.startsWith('INIT models'))) {
+    return [openInit.length > 0 ? `Inputs of the INIT models not connected: ${fewNames(openInit, 8)}`
+      : 'An INIT model has an input or a parameter that nothing gives']
+  }
+  return ['An input or a terminal is neither connected nor in the .extvar of its model: see the connections marked "no .extvar" or "not in the .extvar"']
+}

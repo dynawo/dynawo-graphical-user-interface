@@ -214,10 +214,11 @@ interface Props {
   dynawoLibrary: string
   onCopyLibrary: () => void
   onWritten: () => void
+  onCount: (count: number) => void  // files to write
 }
 
 /** The .extvar and .mandatoryParam of the models of the assembly. */
-export default function ModelAssemblyFiles({ units, connected, reading, dynawoLibrary, onCopyLibrary, onWritten }: Props) {
+export default function ModelAssemblyFiles({ units, connected, reading, dynawoLibrary, onCopyLibrary, onWritten, onCount }: Props) {
   const [files, setFiles] = useState<FileStates[]>([])
   const [error, setError] = useState<string | null>(null)
   const { token } = theme.useToken()
@@ -233,6 +234,7 @@ export default function ModelAssemblyFiles({ units, connected, reading, dynawoLi
   }, [wanted, reading])
 
   const count = connected ? filesToWrite(files, units, connected) : 0
+  useEffect(() => onCount(count), [count, onCount])
   const [folded, setFolded] = useState<boolean | null>(null)  // null: open when there is a file to write
   const open = folded === null ? count > 0 : !folded
   const cell = (file: FileStates, kind: FileKind) => {

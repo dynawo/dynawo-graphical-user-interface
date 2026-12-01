@@ -10,9 +10,9 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  buildConnections, candidateGroups, extvarNeed, filesToWrite, isInside, mandatoryNeed, needOf, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  buildConnections, candidateGroups, extvarNeed, failureHints, filesToWrite, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
   removeUnit, renameUnit, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
-  type Connector, type Draft, type EditedVariable, type FileStates, type Row,
+  type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row,
 } from './modelAssembly'
 
 const input = (name: string): Connector => ({ name, type: 'Real', direction: 'input', dims: [], description: '' })
@@ -219,5 +219,23 @@ describe('files of the models', () => {
   it('are in a folder or not', () => {
     expect([isInside('/d/ddb', '/d/ddb'), isInside('/d/ddb/Dynawo', '/d/ddb'), isInside('/d/ddb2', '/d/ddb'), isInside('/d', '')])
       .toEqual([true, true, false, false])
+  })
+})
+
+describe('compilation', () => {
+  const failed = (...messages: string[]): Compilation => ({
+    name: 'My', dynawo: '/d', state: 'failed', stage: 'translating', stages: [], elapsed: 3, message: 'cannot be compiled',
+    errors: messages.map(message => ({ message, file: null, line: null, column: null })),
+  })
+
+  it('needs every input of the INIT models', () => {
+    const open = row('reg', 'Us0Pu')
+    expect(openInitInputs([GEN, open], buildConnections([GEN, open], {}, []))).toEqual(['reg.Us0Pu'])
+  })
+
+  it('that fails with too few equations says where to look', () => {
+    expect(failureHints(failed('INIT models: Too few equations'), ['reg.Us0Pu'])[0]).toContain('reg.Us0Pu')
+    expect(failureHints(failed('Too few equations'), [])[0]).toContain('.extvar')
+    expect(failureHints(failed('Variable x not found'), ['reg.Us0Pu'])).toEqual([])
   })
 })

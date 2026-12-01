@@ -17,9 +17,10 @@ import { errorDetail, retryTransient } from '../api/errors'
 import ModelAssemblyConnections from './ModelAssemblyConnections'
 import ModelAssemblyFiles from './ModelAssemblyFiles'
 import ModelAssemblyParameters from './ModelAssemblyParameters'
+import ModelAssemblyResult from './ModelAssemblyResult'
 import { FolderBar, ModelBrowser } from './ModelAssemblyModels'
 import {
-  buildConnections, connectedPorts, placeIssues, proposedInit, removeUnit, renameUnit, shortName, EMPTY_DRAFT, IDENTIFIER,
+  buildConnections, connectedPorts, openInitInputs, placeIssues, proposedInit, removeUnit, renameUnit, shortName, EMPTY_DRAFT, IDENTIFIER,
   type Availability, type Draft, type FolderInfo, type InitCandidate, type Issue, type ModelInfo, type ModelsResponse,
   type PlacedIssue, type Suggestions, type Unit,
 } from './modelAssembly'
@@ -105,6 +106,7 @@ export default function ModelAssembly() {
   // Number of readings of the folder and of its files: what was asked before is asked again.
   const [reading, setReading] = useState(0)
   const [copying, setCopying] = useState(false)
+  const [filesToWrite, setFilesToWrite] = useState(0)
 
   const latest = useRef(draft)
   const pendingDraft = useRef<Draft | null>(null)
@@ -235,9 +237,11 @@ export default function ModelAssembly() {
   }
 
   // Null until the proposals are those of the units.
-  const connected = useMemo(() => (current
-    ? connectedPorts(buildConnections(suggested.data.connect, draft.choices, draft.manual)) : null),
-  [current, suggested, draft.choices, draft.manual])
+  const built = useMemo(() => (current ? {
+    connects: buildConnections(suggested.data.connect, draft.choices, draft.manual),
+    inits: buildConnections(suggested.data.init_connect, draft.init_choices, draft.init_manual),
+  } : null), [current, suggested, draft.choices, draft.manual, draft.init_choices, draft.init_manual])
+  const connected = useMemo(() => (built ? connectedPorts(built.connects) : null), [built])
   const modelsByUnit = useMemo(() => Object.fromEntries(
     units.flatMap(u => (infos[u.model] ? [[u.id, infos[u.model]]] : []))), [units, infos])
   const initsByUnit = useMemo(() => Object.fromEntries(
@@ -320,7 +324,7 @@ export default function ModelAssembly() {
 
           {units.length > 0 && library && (
             <ModelAssemblyFiles units={units} connected={connected} reading={reading}
-              dynawoLibrary={availability.library_dir ?? ''} onCopyLibrary={() => setCopying(true)}
+              dynawoLibrary={availability.library_dir ?? ''} onCopyLibrary={() => setCopying(true)} onCount={setFilesToWrite}
               onWritten={() => setReading(n => n + 1)} />
           )}
           {units.length > 0 && (
@@ -335,6 +339,12 @@ export default function ModelAssembly() {
             </Spin>
           )}
           {units.length > 0 && library && <ModelAssemblyParameters units={units} reading={reading} />}
+          {library && (
+            <ModelAssemblyResult draft={draft} built={built} issues={checked.of === wanted ? checked.issues : null}
+              openInit={built ? openInitInputs(suggested.data.init_connect, built.inits) : []} filesToWrite={filesToWrite}
+              compileProblems={availability.compile_problems} onSaved={name => update(d => ({ ...d, saved: name }))}
+              onCompiled={() => setReading(n => n + 1)} />
+          )}
         </>
       )}
     </div>
