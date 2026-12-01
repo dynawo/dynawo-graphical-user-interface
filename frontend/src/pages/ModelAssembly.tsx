@@ -11,11 +11,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Card, Col, Empty, Input, Popconfirm, Row as GridRow, Select, Space, Spin, Tooltip, Typography } from 'antd'
-import { ClearOutlined, DeleteOutlined } from '@ant-design/icons'
+import { ClearOutlined, DeleteOutlined, FileAddOutlined } from '@ant-design/icons'
 import client from '../api/client'
 import { errorDetail, retryTransient } from '../api/errors'
 import ModelAssemblyConnections from './ModelAssemblyConnections'
 import ModelAssemblyFiles from './ModelAssemblyFiles'
+import ModelAssemblyOpenXml from './ModelAssemblyOpenXml'
 import ModelAssemblyParameters from './ModelAssemblyParameters'
 import ModelAssemblyResult from './ModelAssemblyResult'
 import ModelAssemblySaved from './ModelAssemblySaved'
@@ -111,6 +112,8 @@ export default function ModelAssembly() {
   // Number of saves and compilations: the list of saved models is asked again.
   const [saves, setSaves] = useState(0)
   const [note, setNote] = useState<string | null>(null)
+  const [openingXml, setOpeningXml] = useState(false)
+  const [lastXml, setLastXml] = useState<string | null>(null)
   const [filesToWrite, setFilesToWrite] = useState(0)
 
   const latest = useRef(draft)
@@ -294,6 +297,15 @@ export default function ModelAssembly() {
               onReload={() => read(() => client.post(`${API}/reload`))}
               onFolder={folder => read(() => client.put(`${API}/folder`, { folder }))} />
           )}
+          {openingXml && library && (
+            <ModelAssemblyOpenXml replaces={units.length > 0} last={lastXml} onClose={() => setOpeningXml(false)}
+              onOpened={(opened, leftOut, xml) => {
+                setOpeningXml(false)
+                setLastXml(xml)
+                update(() => opened)
+                setNote(leftOut.length > 0 ? `Not taken from the file: ${leftOut.join('; ')}` : null)
+              }} />
+          )}
           {note && <Alert type="warning" showIcon closable={{ onClose: () => setNote(null) }} style={{ marginBottom: 16 }} description={note} />}
           {library && (
             <ModelAssemblySaved version={saves} busy={busy} current={draft.saved} replaces={units.length > 0} onOpen={openSaved}
@@ -305,12 +317,13 @@ export default function ModelAssembly() {
           <GridRow gutter={16} style={{ marginBottom: 16 }}>
             <Col xs={24} xl={9}><ModelBrowser models={library?.models ?? []} loading={!library && !error} onAdd={addUnit} /></Col>
             <Col xs={24} xl={15}>
-              <Card title="Assembly" size="small" style={{ height: '100%' }} extra={
+              <Card title="Assembly" size="small" style={{ height: '100%' }} extra={<Space>
+                <Button size="small" icon={<FileAddOutlined />} disabled={!library || busy} onClick={() => setOpeningXml(true)}>Open an .xml…</Button>
                 <Popconfirm title="Start a new assembly?" description="The models and connections below are removed." okText="Start again"
                   onConfirm={() => update(() => EMPTY_DRAFT)}>
                   <Button size="small" icon={<ClearOutlined />} disabled={units.length === 0}>New</Button>
                 </Popconfirm>
-              }>
+              </Space>}>
                 <Space orientation="vertical" style={{ width: '100%' }} size={12}>
                   <Space>
                     <Text>Name</Text>

@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from api.dependencies import get_session
 from api.routers.dynamic_association import powsybl_interfaces
 from api.session_store import UserSession
-from backend.added_models import AddModelError, ModelExists, added_names, check_name, library_names, remove_model
+from backend.added_models import AddModelError, ModelExists, added_names, check_name, free_name, library_names, remove_model
 from backend.assembly_parameters import parameters_to_give
 from backend.connection_suggestions import Suggestion, suggest
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
@@ -29,6 +29,7 @@ from backend.model_assembly import (
     Connection,
     Unit,
     Issue,
+    ReadAssembly,
     check,
     choices_for,
     expected_inputs,
@@ -36,6 +37,7 @@ from backend.model_assembly import (
     input_state,
     open_inputs,
     propose_ids,
+    read_assemblies,
     to_xml,
 )
 from backend.model_compiler import Compilation
@@ -117,6 +119,15 @@ class DraftBody(UnitsBody):
 class SaveBody(AssemblyBody):
     draft: DraftBody  # what the assembly was built from
     replace: bool = False  # replace the model of that name, saved or added before
+
+
+class OpenXmlBody(BaseModel):
+    path: str
+    name: str | None = None  # of the model, when the file has several
+
+
+class XmlFolderBody(BaseModel):
+    path: str
 
 
 class FolderBody(BaseModel):
@@ -556,18 +567,19 @@ def saved_models(session: UserSession = Depends(get_session)):
     return {"models": [m.to_dict() for m in models_]}
 
 
-def _reopened(inspector: ModelicaInspector, assembly: Assembly, draft: dict) -> dict:
-    """The draft giving the connections of a saved assembly, whatever is proposed now."""
+def _draft_of(inspector: ModelicaInspector, assembly: Assembly, saved: dict | None = None) -> dict:
+    """The draft giving the connections of an assembly, whatever is proposed now.
+    `saved`: the draft it was saved with."""
     models_, inits_, externals = _read_units(inspector, assembly.units)
-    if any(u.id not in models_ or (u.init and u.id not in inits_) for u in assembly.units):
-        return draft  # some connections cannot be told: as the user left them
+    if saved and any(u.id not in models_ or (u.init and u.id not in inits_) for u in assembly.units):
+        return saved  # some connections cannot be told: as the user left them
     connect, init_connect = _suggest(models_, inits_, externals)
     choices, manual = choices_for(assembly.connects, connect)
     init_choices, init_manual = choices_for(assembly.init_connects, init_connect)
     as_dict = lambda connections: [{"id1": c.id1, "var1": c.var1, "id2": c.id2, "var2": c.var2} for c in connections]
     return {"name": assembly.name, "units": [{"id": u.id, "model": u.model, "init": u.init} for u in assembly.units],
             "choices": choices, "init_choices": init_choices, "manual": as_dict(manual),
-            "init_manual": as_dict(init_manual), "saved": draft.get("saved")}
+            "init_manual": as_dict(init_manual), "saved": (saved or {}).get("saved")}
 
 
 @router.post("/saved/{name}/open")
@@ -594,13 +606,72 @@ def open_saved(name: str, session: UserSession = Depends(get_session)):
     try:
         assembly = from_xml(read_xml(name))
         inspector.reload(resolve_folder(folder, default))
-        draft = _reopened(inspector, assembly, content["draft"])
+        draft = _draft_of(inspector, assembly, content["draft"])
         session.assembly_draft = DraftBody(**draft).model_dump()
         return {"draft": session.assembly_draft, "note": note, **_folder(inspector)}
     except InspectorError as exc:
         raise _error(exc)
     except (SavedModelError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=f"'{name}' cannot be opened: {exc}")
+
+
+_MAX_XML_SIZE = 5 * 1024 * 1024
+_MAX_XML_FILES = 2000
+
+
+def _read_file(path: str) -> list[ReadAssembly]:
+    """The assemblies of a file; raises OSError or ValueError."""
+    with open(path, "rb") as fh:
+        content = fh.read(_MAX_XML_SIZE + 1)
+    if len(content) > _MAX_XML_SIZE:
+        raise ValueError("it is too big")
+    return read_assemblies(content)
+
+
+@router.post("/xml-folder")
+def xml_folder(body: XmlFolderBody, session: UserSession = Depends(get_session)):
+    """The assemblies of the files of a folder; `ignored`: files without any."""
+    try:
+        with os.scandir(body.path) as entries:
+            files = sorted((e.path for e in entries if e.name.lower().endswith((".xml", ".dyd"))
+                            and not e.name.endswith(".desc.xml") and e.is_file()), key=str.lower)
+    except OSError as exc:
+        raise HTTPException(status_code=422, detail=f"{body.path} cannot be read: {exc.strerror}")
+    if len(files) > _MAX_XML_FILES:
+        raise HTTPException(status_code=422, detail=f"{body.path} has too many files: {len(files)}")
+    taken = library_names(_toolchain(session).library_dir)
+    models_, ignored = [], []
+    for path in files:
+        try:
+            found = _read_file(path)
+        except (OSError, ValueError):
+            ignored.append(os.path.basename(path))
+            continue
+        models_ += [{"path": path, "name": r.assembly.name, "models": [u.model for u in r.assembly.units],
+                     "connections": len(r.assembly.connects) + len(r.assembly.init_connects),
+                     "in_dynawo": r.assembly.name in taken} for r in found]
+    return {"folder": body.path, "models": models_, "ignored": ignored}
+
+
+@router.post("/open-xml")
+def open_xml(body: OpenXmlBody, session: UserSession = Depends(get_session)):
+    """The draft of an assembly of a file, null when the file has several and none is named."""
+    inspector = _inspector(session)
+    try:
+        inspector.classes()
+        found = _read_file(body.path)
+    except InspectorError as exc:
+        raise _error(exc)
+    except (OSError, ValueError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) else exc
+        raise HTTPException(status_code=422, detail=f"{os.path.basename(body.path)} cannot be opened: {reason}")
+    names = [r.assembly.name for r in found]
+    read = found[0] if len(found) == 1 else next((r for r in found if r.assembly.name == body.name), None)
+    if read is None:
+        return {"models": names, "draft": None, "left_out": []}
+    name = free_name(inspector.toolchain.library_dir, read.assembly.name)
+    session.assembly_draft = DraftBody(**{**_draft_of(inspector, read.assembly), "name": name}).model_dump()
+    return {"models": names, "draft": session.assembly_draft, "left_out": read.left_out}
 
 
 @router.delete("/saved/{name}")

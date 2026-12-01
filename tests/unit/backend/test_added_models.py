@@ -15,7 +15,7 @@ import os
 
 import pytest
 
-from backend.added_models import AddModelError, ModelExists, add_model, added_names, check_name, library_names, remove_model
+from backend.added_models import AddModelError, ModelExists, add_model, added_names, check_name, free_name, library_names, remove_model
 
 
 @pytest.fixture
@@ -140,3 +140,9 @@ def test_library_changed_since_it_was_added_is_not_removed(ddb, compiled):
     with pytest.raises(AddModelError, match="not added here"):
         remove_model(str(ddb), "New")
     assert (ddb / "New.so").exists()
+
+
+def test_free_name(ddb, compiled):
+    assert [free_name(str(ddb), n) for n in ("New", "Shipped")] == ["New", "Shipped_2"]
+    add_model(str(ddb), "Shipped_2", compiled("Shipped_2"), replace=False)
+    assert free_name(str(ddb), "Shipped") == "Shipped_3"
