@@ -15,7 +15,7 @@ import pytest
 from backend.modelica_inspector import ModelicaFolder, ModelicaInspector
 from backend.modelica_library import init_candidates, is_init, list_models
 from backend.modelica_toolchain import Toolchain
-from tests.fake_omc import FakeOmc, parameter, small_library, variable
+from tests.fake_omc import FakeOmc, connector, parameter, small_library, variable
 
 
 def _inspector(models, **kwargs):
@@ -45,3 +45,14 @@ def test_without_the_same_name_the_init_computing_the_start_values_comes_first()
               "Dynawo.P.OwnLike_INIT": ("1.mo", [variable("z")]),
               "Dynawo.Q.Shared_INIT": ("2.mo", [variable("a0"), variable("b0")])}
     assert init_candidates(_inspector(models), "Dynawo.P.Own")[0].name == "Dynawo.Q.Shared_INIT"
+
+
+def test_on_the_network_an_init_without_inputs_comes_first():
+    inits = {"Dynawo.P.Tfo_INIT": ("1.mo", [connector("P0", "RealInput"), connector("U0", "RealInput"), variable("a0")]),
+             "Dynawo.P.Load_INIT": ("2.mo", [variable("a0")])}
+    parameters = [parameter("a0"), parameter("P0"), parameter("U0")]
+    regulator = {"Dynawo.P.Own": ("Own.mo", parameters), **inits}
+    machine = {"Dynawo.P.Own": ("Own.mo", [connector("terminal", "ACPower"), *parameters]), **inits}
+    first = lambda models: init_candidates(_inspector(models), "Dynawo.P.Own")[0]
+    assert (first(machine).name, first(machine).inputs) == ("Dynawo.P.Load_INIT", 0)
+    assert (first(regulator).name, first(regulator).inputs) == ("Dynawo.P.Tfo_INIT", 2)

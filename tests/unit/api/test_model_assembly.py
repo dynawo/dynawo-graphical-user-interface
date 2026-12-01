@@ -78,6 +78,23 @@ def test_model_and_its_init(client, dynawo):
     assert client.get("/api/model-assembly/model", params={"name": "quit()"}).status_code == 422
 
 
+def test_draft_is_kept_in_the_session(client):
+    assert client.get("/api/model-assembly/draft").json() is None
+    draft = {"name": "New", "units": UNITS, "choices": {"gen.efdPu": "reg.efdPu", "reg.UsPu": None},
+             "init_choices": {}, "manual": [CONNECT], "init_manual": []}
+    client.put("/api/model-assembly/draft", json=draft)
+    assert client.get("/api/model-assembly/draft").json() == draft
+
+
+def test_suggestions_give_the_state_of_the_inputs(client, dynawo):
+    variables = [{"id": "UsPu", "type": "continuous"}, {"id": "UsRefPu", "type": "continuous", "optional": True}]
+    client.put("/api/model-assembly/files/extvar", json={"name": "Dynawo.Reg", "variables": variables, "token": None})
+    answer = client.post("/api/model-assembly/suggestions", json={"units": UNITS}).json()
+    states = {(s["unit"], s["connector"]["name"]): s["state"] for s in answer["connect"]}
+    assert (states["reg", "UsPu"], states["reg", "UsRefPu"]) == ("to_connect", "optional")
+    assert (states["gen", "efdPu"], states["gen", "terminal"]) == ("no_extvar", None)
+
+
 def test_suggestions_for_several_models(client, dynawo):
     answer = client.post("/api/model-assembly/suggestions", json={"units": UNITS}).json()
     proposed = {(s["unit"], s["connector"]["name"]): s["proposed"] and (s["proposed"]["unit"], s["proposed"]["variable"])

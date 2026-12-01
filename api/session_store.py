@@ -107,8 +107,10 @@ class UserSession:
     solver_change_log: list[ChangeLogEntry] = field(default_factory=list)
     crv_change_log: list[CrvChangeLogEntry] = field(default_factory=list)
 
-    # Model Assembling page: reader of the Modelica models, None until used.
+    # Model Assembly page: reader of the Modelica models, None until used.
     modelica_inspector: ModelicaInspector | None = None
+    # The assembly being made, as the page sent it.
+    assembly_draft: dict | None = None
     # Its last compilation.
     compilation: Compilation | None = None
 

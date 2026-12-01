@@ -42,9 +42,10 @@ class InitCandidate:
     name: str
     computed: int | None  # parameters of the model it computes; None when not read
     needed: int
+    inputs: int | None = None  # its inputs, to be connected; None when not read
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "computed": self.computed, "needed": self.needed}
+        return {"name": self.name, "computed": self.computed, "needed": self.needed, "inputs": self.inputs}
 
 
 def _closeness(model: str, init: str) -> tuple:
@@ -64,16 +65,20 @@ def init_candidates(inspector: ModelicaInspector, name: str) -> list[InitCandida
     """INIT models for a model, the most likely first."""
     model = inspector.model(name)
     needed = {p.name for p in model.parameters if not p.has_value}
+    # On the network, a model starts from the load flow: an INIT model waiting for inputs suits it less.
+    on_network = any(c.type == "ACPower" for c in model.connectors)
     ordered = sorted((e.name for e in list_models(inspector)[1]), key=lambda n: _closeness(name, n))
     ranked: list[tuple[tuple, InitCandidate]] = []
     for position, init in enumerate(ordered[:_READ_CANDIDATES]):
         try:
-            variables = set(inspector.model(init).variables)
+            info = inspector.model(init)
         except InspectorError:
             continue
+        variables = set(info.variables)
+        inputs = sum(c.direction == "input" for c in info.connectors)
         computed = len(needed & variables)
-        match = computed / max(1, len(needed | variables))
+        match = (computed - (2 * inputs if on_network else 0)) / max(1, len(needed | variables))
         exact = init == f"{name}_INIT"
-        ranked.append(((not exact, -match, position), InitCandidate(init, computed, len(needed))))
+        ranked.append(((not exact, -match, position), InitCandidate(init, computed, len(needed), inputs)))
     ranked.sort(key=lambda r: r[0])
     return [c for _, c in ranked] + [InitCandidate(n, None, len(needed)) for n in ordered[_READ_CANDIDATES:]]
