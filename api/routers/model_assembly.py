@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from api.dependencies import get_session
 from api.session_store import UserSession
 from backend.added_models import AddModelError, ModelExists, added_names, check_name, library_names
+from backend.assembly_parameters import parameters_to_give
 from backend.connection_suggestions import Suggestion, suggest
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
 from backend.model_assembly import (
@@ -44,7 +45,7 @@ from backend.model_files import (
     write_mandatory,
 )
 from backend.modelica_inspector import RESERVED_NAMES, InspectorError, ModelicaInspector, ModelInfo, resolve_folder
-from backend.modelica_library import init_candidates, is_init, list_models
+from backend.modelica_library import copy_library, init_candidates, is_init, list_models
 from backend.modelica_toolchain import Toolchain, toolchain
 
 router = APIRouter(tags=["model-assembly"])
@@ -101,6 +102,11 @@ class CompileBody(AssemblyBody):
 
 class FolderBody(BaseModel):
     folder: str = ""  # empty: the library of the selected Dynawo
+
+
+class CopyBody(BaseModel):
+    parent: str
+    name: str
 
 
 class IdsBody(BaseModel):
@@ -276,6 +282,18 @@ def set_folder(body: FolderBody, session: UserSession = Depends(get_session)):
         raise _error(exc)
 
 
+@router.post("/copy-library")
+def copy_of_the_library(body: CopyBody, session: UserSession = Depends(get_session)):
+    """Copy the library being read to a new folder, and read the copy."""
+    inspector = _inspector(session)
+    try:
+        copy = copy_library(inspector.folder.library_dir, body.parent, body.name)
+        inspector.reload(resolve_folder(copy, inspector.toolchain.library_dir))
+        return _folder(inspector)
+    except InspectorError as exc:
+        raise _error(exc)
+
+
 @router.post("/reload")
 def reload(session: UserSession = Depends(get_session)):
     """Read the files of the folder again."""
@@ -373,6 +391,24 @@ def save_extvar(body: ExtvarBody, session: UserSession = Depends(get_session)):
 def save_mandatory(body: MandatoryBody, session: UserSession = Depends(get_session)):
     """Write the .mandatoryParam of a model."""
     return _write_file(session, body.name, lambda i: write_mandatory(i, body.name, body.token))
+
+
+@router.post("/parameters")
+def parameters(body: UnitsBody, session: UserSession = Depends(get_session)):
+    """Parameters a .par has to give, by unit."""
+    inspector = _inspector(session)
+    try:
+        inspector.classes()
+    except InspectorError as exc:
+        raise _error(exc)
+    units = []
+    for unit in _units(body):
+        try:
+            found, error = [p.to_dict() for p in parameters_to_give(inspector, unit)], None
+        except InspectorError as exc:
+            found, error = [], str(exc)
+        units.append({"unit": unit.id, "parameters": found, "error": error})
+    return {"units": units}
 
 
 @router.post("/xml")

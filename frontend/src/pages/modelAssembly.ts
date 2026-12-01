@@ -232,3 +232,55 @@ export function candidateGroups(row: Row): { label: string; ports: string[] }[] 
     }))
     .filter(group => group.ports.length > 0)
 }
+
+// ── Files of the models ──────────────────────────────────────────────────────
+
+export type FileState = 'ok' | 'missing' | 'different' | 'unreadable' | 'not_needed'
+export interface FileStates { name: string; extvar: FileState | null; mandatory: FileState | null; error: string | null }
+
+export interface ExternalVariable { id: string; type: string; optional: boolean; default: string | null; size: number | null }
+// source: where a declaration comes from, "file" when it is already there.
+export interface DeclaredVariable extends ExternalVariable { source: 'file' | 'inherited' | 'model' }
+export interface TypeDifference { id?: string; name?: string; file: string; model: string }
+export interface FileReport<T> { path: string; token: string | null; state: FileState; types: TypeDifference[]; content: T[] }
+export interface ExtvarReport extends FileReport<DeclaredVariable> { missing: DeclaredVariable[]; unknown: ExternalVariable[] }
+export interface MandatoryParameter { name: string; type: string }
+export interface MandatoryReport extends FileReport<MandatoryParameter> { missing: MandatoryParameter[]; unknown: MandatoryParameter[] }
+export interface FilesResponse { name: string; extvar: ExtvarReport | null; mandatory: MandatoryReport }
+
+export interface ParameterToGive { unit: string; name: string; type: string; description: string; init: boolean }
+export interface UnitParameters { unit: string; parameters: ParameterToGive[]; error: string | null }
+
+export const toFix = (state: FileState | null) => state === 'missing' || state === 'different' || state === 'unreadable'
+
+/** Files to look at, the models of an assembly having none when it is 0. */
+export const filesToFix = (files: FileStates[]) =>
+  files.reduce((n, f) => n + Number(toFix(f.extvar)) + Number(toFix(f.mandatory)) + Number(f.error !== null), 0)
+
+// How an external variable gets its value when it is not connected in the assembly.
+export type Need = 'connect' | 'optional' | 'default'
+export interface EditedVariable extends DeclaredVariable { declared: boolean }
+
+export const needOf = (v: ExternalVariable): Need => (v.default !== null ? 'default' : v.optional ? 'optional' : 'connect')
+
+export function withNeed(v: EditedVariable, need: Need): EditedVariable {
+  const first = v.type.startsWith('discrete') || v.type === 'boolean' ? 'false' : '0'
+  return { ...v, optional: need === 'optional', default: need === 'default' ? v.default ?? first : null }
+}
+
+/** Why a variable cannot be written, null when it can. */
+export function variableProblem(v: EditedVariable): string | null {
+  if (v.default !== null && !/^(true|false|[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)$/.test(v.default)) {
+    return 'A number, true or false'
+  }
+  if (v.type.endsWith('Array') && !(v.size !== null && v.size > 0)) return 'An array needs its size'
+  return null
+}
+
+/** The variables to write in an .extvar. */
+export const variablesToWrite = (variables: EditedVariable[]): ExternalVariable[] =>
+  variables.filter(v => v.declared).map(({ id, type, optional, default: value, size }) => ({ id, type, optional, default: value, size }))
+
+/** Whether a folder is in another, or is that folder. */
+export const isInside = (folder: string, parent: string) =>
+  parent !== '' && (folder === parent || folder.startsWith(`${parent}/`))

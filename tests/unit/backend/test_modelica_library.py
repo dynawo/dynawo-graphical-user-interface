@@ -12,8 +12,8 @@
 
 import pytest
 
-from backend.modelica_inspector import ModelicaFolder, ModelicaInspector
-from backend.modelica_library import init_candidates, is_init, list_models
+from backend.modelica_inspector import InspectorError, ModelicaFolder, ModelicaInspector
+from backend.modelica_library import copy_library, init_candidates, is_init, list_models
 from backend.modelica_toolchain import Toolchain
 from tests.fake_omc import FakeOmc, connector, parameter, small_library, variable
 
@@ -56,3 +56,33 @@ def test_on_the_network_an_init_without_inputs_comes_first():
     first = lambda models: init_candidates(_inspector(models), "Dynawo.P.Own")[0]
     assert (first(machine).name, first(machine).inputs) == ("Dynawo.P.Load_INIT", 0)
     assert (first(regulator).name, first(regulator).inputs) == ("Dynawo.P.Tfo_INIT", 2)
+
+
+@pytest.fixture
+def library(tmp_path):
+    (tmp_path / "ddb" / "Dynawo").mkdir(parents=True)
+    (tmp_path / "ddb" / "Dynawo" / "package.mo").write_text("package Dynawo end Dynawo;")
+    return tmp_path / "ddb"
+
+
+def test_copy_of_a_library(library, tmp_path):
+    assert copy_library(str(library), str(tmp_path), "copy") == str(tmp_path / "copy")
+    assert (tmp_path / "copy" / "Dynawo" / "package.mo").exists()
+
+
+@pytest.mark.parametrize("parent,name,message", [
+    ("", "ddb", "already exists"), ("", "../out", "not a valid folder name"), ("", "", "not a valid folder name"),
+    ("none", "copy", "is not a folder"), ("ddb", "copy", "out of the library"),
+])
+def test_copy_that_is_refused(library, tmp_path, parent, name, message):
+    with pytest.raises(InspectorError, match=message):
+        copy_library(str(library), str(tmp_path / parent), name)
+
+
+def test_copy_that_fails_leaves_nothing(library, tmp_path, monkeypatch):
+    def fail(*_):
+        raise OSError("disk full")
+    monkeypatch.setattr("backend.modelica_library.shutil.copytree", fail)
+    with pytest.raises(InspectorError, match="disk full"):
+        copy_library(str(library), str(tmp_path), "copy")
+    assert [p.name for p in tmp_path.iterdir()] == ["ddb"]
