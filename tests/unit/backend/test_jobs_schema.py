@@ -13,6 +13,8 @@
 import json
 import os
 import shutil
+import threading
+import time
 
 import pytest
 from lxml import etree
@@ -211,3 +213,23 @@ def test_a_replaced_xsd_is_read_again(dynawo_install):
     os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
     second, _ = schema_for_executable(exe)
     assert second.find("jobs/job/outputs") is None
+
+
+def test_schemas_are_read_one_at_a_time(tmp_path, data_dir, monkeypatch):
+    reading, overlaps = [], []
+    real = etree.XMLSchema
+
+    def slow(doc):
+        overlaps.append(len(reading))
+        reading.append(doc)
+        time.sleep(0.05)
+        reading.pop()
+        return real(doc)
+    monkeypatch.setattr("backend.jobs_schema.etree.XMLSchema", slow)
+    paths = [shutil.copy(data_dir / "xsd" / "jobs.xsd", tmp_path / f"{i}.xsd") for i in range(3)]
+    threads = [threading.Thread(target=load_jobs_schema, args=(str(p),)) for p in paths]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert overlaps == [0, 0, 0]

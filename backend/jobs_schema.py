@@ -15,6 +15,7 @@ XSD constructs not handled raise JobsSchemaError.
 
 import functools
 import os
+import threading
 from dataclasses import dataclass, field
 
 from lxml import etree
@@ -37,6 +38,10 @@ _BUILTIN_TYPES = {
     "unsignedInt": "integer",
     "boolean": "boolean",
 }
+
+
+# libxml2 fails for good when its first schemas are read in parallel.
+_LOAD_LOCK = threading.Lock()
 
 
 class JobsSchemaError(Exception):
@@ -132,7 +137,8 @@ def load_jobs_schema(xsd_path: str) -> JobsSchema:
         raise JobsSchemaError(f"No jobs.xsd found at {xsd_path}") from None
     except OSError as exc:
         raise JobsSchemaError(f"Cannot read {xsd_path}: {exc}") from None
-    return _load_cached(xsd_path, mtime)
+    with _LOAD_LOCK:
+        return _load_cached(xsd_path, mtime)
 
 
 def schema_for_executable(dynawo_executable: str | None) -> tuple[JobsSchema | None, str | None]:
