@@ -31,8 +31,11 @@ def dynawo(client, session_store, tmp_path, monkeypatch):
     tools = Toolchain(str(library.parent), str(library.parent / "OpenModelica"), "1.24.5", str(library))
     monkeypatch.setattr("api.routers.model_assembly.toolchain", lambda exe: tools)
 
+    models = {name: (str(library / "Dynawo" / file), elements)
+              for name, (file, elements) in small_library().items()}
+
     def start(_tools):
-        started.append(FakeOmc(small_library(), partial={"Dynawo.BaseGen"}))
+        started.append(FakeOmc(models, partial={"Dynawo.BaseGen"}))
         return started[-1]
     monkeypatch.setattr("backend.modelica_inspector.OmcSession", start)
     client.get("/api/health")
@@ -40,6 +43,7 @@ def dynawo(client, session_store, tmp_path, monkeypatch):
     session = next(iter(session_store._sessions.values()))
     session.dynawo_executable = str(library.parent / "dynawo.sh")
     session.started = started
+    session.library = library / "Dynawo"
     return session
 
 
@@ -135,3 +139,48 @@ def test_deleting_the_session_or_staying_idle_stops_omc(client, dynawo, session_
 
 def test_ids(client):
     assert client.post("/api/model-assembly/ids", json={"models": ["A.Gov", "A.Gov"]}).json() == {"ids": ["gov", "gov2"]}
+
+
+# ── Files of the models ──────────────────────────────────────────────────────
+
+def test_state_of_the_files_of_an_assembly(client, dynawo):
+    files = client.post("/api/model-assembly/files", json={"units": UNITS}).json()["files"]
+    assert {f["name"]: (f["extvar"], f["mandatory"]) for f in files} == {
+        "Dynawo.Gen": ("missing", "missing"), "Dynawo.Gen_INIT": (None, "missing"),
+        "Dynawo.Reg": ("missing", "missing"), "Dynawo.Reg_INIT": (None, "missing")}
+
+
+def test_reading_the_files_writes_nothing(client, dynawo):
+    client.post("/api/model-assembly/files", json={"units": UNITS})
+    client.get("/api/model-assembly/files", params={"name": "Dynawo.Reg"})
+    assert [p.name for p in dynawo.library.iterdir()] == ["package.mo"]
+
+
+def test_mandatory_file_written_then_up_to_date(client, dynawo):
+    answer = client.put("/api/model-assembly/files/mandatory", json={"name": "Dynawo.Reg", "token": None})
+    assert answer.status_code == 200 and answer.json()["mandatory"]["state"] == "ok"
+    assert (dynawo.library / "Reg.mandatoryParam").exists()
+    again = client.put("/api/model-assembly/files/mandatory", json={"name": "Dynawo.Reg", "token": None})
+    assert again.status_code == 409
+
+
+def test_extvar_written_then_used_by_the_suggestions(client, dynawo):
+    variables = [{"id": "UsPu", "type": "continuous"}, {"id": "UsRefPu", "type": "continuous", "optional": True},
+                 {"id": "switchOffSignal1", "type": "discrete", "default": "false"}]
+    body = {"name": "Dynawo.Reg", "variables": variables, "token": None}
+    assert client.put("/api/model-assembly/files/extvar", json=body).json()["extvar"]["state"] == "ok"
+    inputs = client.post("/api/model-assembly/check", json={"name": "X", "units": UNITS}).json()["inputs"]
+    assert {i["variable"]: i["state"] for i in inputs if i["unit"] == "reg"} == {
+        "UsPu": "to_connect", "UsRefPu": "optional", "switchOffSignal1": "default"}
+
+
+def test_wrong_extvar_is_refused(client, dynawo):
+    body = {"name": "Dynawo.Reg", "variables": [{"id": "nope", "type": "continuous"}], "token": None}
+    response = client.put("/api/model-assembly/files/extvar", json=body)
+    assert response.status_code == 422 and "not a variable" in response.json()["detail"]
+
+
+def test_files_of_an_unknown_model(client, dynawo):
+    assert client.get("/api/model-assembly/files", params={"name": "../../etc/passwd"}).status_code == 422
+    body = {"name": "../../etc/passwd", "token": None}
+    assert client.put("/api/model-assembly/files/mandatory", json=body).status_code == 422

@@ -184,6 +184,39 @@ def test_added_file_that_cannot_stand_alone_is_reported(make_inspector, tmp_path
     assert not any(e.startswith("loadFile") and str(file) in e for e in started[0].sent)
 
 
+def _no_value(*names):
+    return "".join(f"[f.mo:1:1-1:2:writable] Error: Parameter {n} has neither value nor start value, and is fixed\n"
+                   for n in names)
+
+
+def test_mandatory_parameters_come_from_the_flat_model(make_inspector):
+    flat = ('"class Dynawo.Gen\n  parameter Real Gain(unit = \\"1\\") = 0.0;\n  parameter Real lim.u0 = 0.0;\n'
+            '  parameter enumeration(A, B) Mode = 1;\n  parameter Boolean Trip[1] = false;\n'
+            '  parameter Boolean Trip[2] = false;\nend;"')
+    inspector, _ = make_inspector(flat={"Dynawo.Gen": (flat, _no_value("Gain", "lim.u0", "Mode", "Trip", "Gain"))})
+    assert inspector.mandatory_parameters("Dynawo.Gen") == {
+        "Gain": "Real", "lim.u0": "Real", "Mode": "Integer", "Trip[1]": "Boolean", "Trip[2]": "Boolean"}
+
+
+def test_discrete_variable_without_equation_is_no_obstacle(make_inspector):
+    error = "Error: Following variable is discrete, but does not appear on the LHS of a when-statement: 'tap'.\n"
+    inspector, _ = make_inspector(flat={"Dynawo.Gen": ('""\n', _no_value("SNom") + error)})
+    assert inspector.mandatory_parameters("Dynawo.Gen") == {"SNom": "Real"}
+
+
+def test_model_that_cannot_be_instantiated(make_inspector):
+    inspector, _ = make_inspector(flat={"Dynawo.Gen": ('""\n', _no_value("SNom") + "Error: Type mismatch in x\n")})
+    with pytest.raises(InspectorError, match="Type mismatch in x"):
+        inspector.mandatory_parameters("Dynawo.Gen")
+    with pytest.raises(InspectorError, match="not a model"):
+        inspector.mandatory_parameters("quit()")
+
+
+def test_bases_are_listed_the_closest_first():
+    info = read_instance("M", {"elements": [extends("A", extends("Far")), extends("B")]})
+    assert info.bases == ("A", "B", "Far")
+
+
 def test_omc_that_died_is_started_again(make_inspector):
     inspector, started = make_inspector()
     inspector.classes()

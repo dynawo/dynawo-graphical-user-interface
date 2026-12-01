@@ -24,6 +24,11 @@ class ExternalVariable:
     type: str
     optional: bool = False
     default: str | None = None
+    size: int | None = None  # of an array
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "type": self.type, "optional": self.optional, "default": self.default,
+                "size": self.size}
 
 
 def extvar_path(mo_file: str) -> str:
@@ -36,6 +41,14 @@ def read_extvar(path: str) -> dict[str, ExternalVariable] | None:
         root = etree.parse(path, etree.XMLParser(resolve_entities=False, no_network=True)).getroot()
     except (OSError, etree.XMLSyntaxError):
         return None
+    try:
+        return _variables(root)
+    except ValueError:
+        return None
+
+
+def _variables(root) -> dict[str, ExternalVariable]:
     return {v.get("id"): ExternalVariable(v.get("id"), v.get("type", ""),
-                                          v.get("optional", "false").lower() in ("true", "1"), v.get("defaultValue"))
+                                          v.get("optional", "false").lower() in ("true", "1"),
+                                          v.get("defaultValue"), int(v.get("size")) if v.get("size") else None)
             for v in root.iter(f"{_NS}variable") if v.get("id")}
