@@ -347,3 +347,23 @@ export function failureHints(compilation: Compilation, openInit: string[]): stri
   }
   return ['An input or a terminal is neither connected nor in the .extvar of its model: see the connections marked "no .extvar" or "not in the .extvar"']
 }
+
+// ── Saved models ─────────────────────────────────────────────────────────────
+
+export interface SavedModel {
+  name: string; saved: string; folder: string; default_folder: boolean; folder_exists: boolean; models: string[]
+  state: 'compiled' | 'changed' | 'not_here' | 'never'; changes: string[]; others: string[]
+}
+
+/** State of a saved model for the selected Dynawo, in one line. */
+export function savedState(model: SavedModel): { label: string; color?: string; help: string } {
+  switch (model.state) {
+    case 'compiled': return { label: 'compiled', color: 'green', help: 'In the selected Dynawo, up to date' }
+    case 'changed': return { label: 'changed since', color: 'orange', help: `Changed since it was compiled: ${fewNames(model.changes)}` }
+    case 'not_here': return {
+      label: 'not in this Dynawo', color: 'blue',
+      help: model.others.length > 0 ? `Compiled with ${model.others.join(', ')}` : 'No longer in the selected Dynawo as it was compiled',
+    }
+    default: return { label: 'not compiled', help: 'Saved, never compiled' }
+  }
+}

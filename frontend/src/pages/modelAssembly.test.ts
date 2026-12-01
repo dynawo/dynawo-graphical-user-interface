@@ -11,8 +11,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildConnections, candidateGroups, extvarNeed, failureHints, filesToWrite, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
-  removeUnit, renameUnit, renameUnits, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
-  type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row,
+  removeUnit, renameUnit, renameUnits, savedState, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
+  type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row, type SavedModel,
 } from './modelAssembly'
 
 const input = (name: string): Connector => ({ name, type: 'Real', direction: 'input', dims: [], description: '' })
@@ -241,5 +241,18 @@ describe('compilation', () => {
     expect(failureHints(failed('INIT models: Too few equations'), ['reg.Us0Pu'])[0]).toContain('reg.Us0Pu')
     expect(failureHints(failed('Too few equations'), [])[0]).toContain('.extvar')
     expect(failureHints(failed('Variable x not found'), ['reg.Us0Pu'])).toEqual([])
+  })
+})
+
+describe('state of a saved model', () => {
+  const saved = (extra: Partial<SavedModel>): SavedModel => ({
+    name: 'My', saved: '', folder: '/ddb', default_folder: true, folder_exists: true, models: [], state: 'never', changes: [], others: [], ...extra,
+  })
+
+  it('says what changed, or where it was compiled', () => {
+    expect(savedState(saved({ state: 'changed', changes: ['Own.mo'] })).help).toContain('Own.mo')
+    expect(savedState(saved({ state: 'not_here', others: ['/d1'] })).help).toBe('Compiled with /d1')
+    expect(savedState(saved({ state: 'not_here' })).help).toContain('No longer')
+    expect(savedState(saved({})).label).toBe('not compiled')
   })
 })

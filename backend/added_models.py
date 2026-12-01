@@ -119,3 +119,19 @@ def add_model(ddb: str, name: str, folder: str, replace: bool) -> None:
             for path in temporary.values():
                 if os.path.exists(path):
                     os.unlink(path)
+
+
+def remove_model(ddb: str, name: str) -> None:
+    """Remove a model added by the GUI."""
+    with _LOCK:
+        if name not in added_names(ddb):
+            raise AddModelError(f"'{name}' was not added here")
+        try:
+            # The .desc.xml first: the GUI no longer sees the model.
+            for extension in reversed(_EXTENSIONS):
+                path = os.path.join(ddb, name + extension)
+                if os.path.exists(path):
+                    os.unlink(path)
+            _write(ddb, {n: e for n, e in _read(ddb).items() if n != name})
+        except OSError as exc:
+            raise AddModelError(f"'{name}' cannot be removed from {ddb}: {exc.strerror or exc}") from exc

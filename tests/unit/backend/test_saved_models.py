@@ -15,7 +15,17 @@ import os
 import pytest
 
 from backend import saved_models
-from backend.saved_models import SavedModelError, add_compiled, is_saved, read_model, save_model
+from backend.saved_models import (
+    SavedModelError,
+    add_compiled,
+    changed_sources,
+    delete_model,
+    is_saved,
+    list_models,
+    read_model,
+    read_xml,
+    save_model,
+)
 
 XML = b"<model/>"
 
@@ -120,3 +130,88 @@ def test_folder_that_cannot_be_written(saved_dir):
     with pytest.raises(SavedModelError, match="cannot be saved"):
         save_model("My", XML, {}, "/ddb")
     assert os.path.isfile(saved_dir)
+
+
+# ── List and state ───────────────────────────────────────────────────────────
+
+def _state(library, dynawo="/d1"):
+    model, = list_models(dynawo, str(library))
+    return model.state, model.changes, model.others
+
+
+def test_states_of_a_model(library):
+    save_model("My", XML, {"units": [{"model": "A.Gen"}]}, "/ddb", True)
+    assert _state(library) == ("never", [], [])
+    _compiled(library)
+    assert _state(library) == ("compiled", [], []) and _state(library, "/d2") == ("not_here", [], ["/d1"])
+    save_model("My", b"<changed/>", {"saved": "My"}, "/ddb", True)
+    assert _state(library) == ("changed", ["the assembly"], [])
+
+
+@pytest.mark.parametrize("content", [None, "another library"])
+def test_library_removed_or_replaced_is_not_the_one_compiled(library, content):
+    save_model("My", XML, {}, "/ddb")
+    _compiled(library)
+    (library / "My.so").unlink() if content is None else (library / "My.so").write_text(content)
+    assert _state(library)[0] == "not_here"
+
+
+def test_own_model_changed_since(library, tmp_path):
+    own, copies = tmp_path / "own", tmp_path / "copies"
+    for folder in (own, copies):
+        folder.mkdir()
+        (folder / "Own.mo").write_text("first")
+    save_model("My", XML, {}, str(own))
+    _compiled(library, models=str(copies))
+    assert _state(library)[0] == "compiled"
+    (own / "Own.mo").write_text("second")
+    assert _state(library) == ("changed", ["Own.mo"], [])
+
+
+def test_changes_in_a_package_and_in_another_library(library, tmp_path):
+    package, copies = tmp_path / "own" / "Pkg", tmp_path / "copies"
+    (copies / "Pkg").mkdir(parents=True)
+    package.mkdir(parents=True)
+    (package / "package.mo").write_text("second")
+    (copies / "Pkg" / "package.mo").write_text("first")
+    save_model("My", XML, {}, str(package))
+    _compiled(library, models=str(copies))
+    assert changed_sources("My", str(package)) == ["Pkg/package.mo"]
+
+    other = tmp_path / "other"
+    (other / "Dynawo" / "A").mkdir(parents=True)
+    (other / "Dynawo" / "package.mo").write_text("original")
+    (other / "Dynawo" / "A" / "Changed.mo").write_text("first")
+    _compiled(library, replaced=str(other))
+    (other / "Dynawo" / "A" / "Changed.mo").write_text("second")
+    assert changed_sources("My", str(other)) == changed_sources("My", str(other / "Dynawo" / "A")) == ["Dynawo/A/Changed.mo"]
+
+
+def test_folder_that_no_longer_exists(library, tmp_path):
+    copies = tmp_path / "copies"
+    copies.mkdir()
+    (copies / "Own.mo").write_text("")
+    save_model("My", XML, {}, str(tmp_path / "gone"))
+    _compiled(library, models=str(copies))
+    model, = list_models("/d1", str(library))
+    assert model.state == "compiled" and model.to_dict()["folder_exists"] is False
+
+
+def test_list_without_dynawo_and_with_other_files(saved_dir):
+    assert list_models(None, None) == []
+    save_model("My", XML, {}, "/ddb")
+    (saved_dir / "notes").mkdir()
+    (saved_dir / "file.txt").write_text("")
+    assert [m.name for m in list_models(None, None)] == ["My"]
+
+
+def test_delete(saved_dir):
+    save_model("My", XML, {}, "/ddb")
+    assert read_xml("My") == XML
+    delete_model("My")
+    assert not (saved_dir / "My").exists()
+    for name in ("My", "../saved"):
+        with pytest.raises(SavedModelError):
+            delete_model(name)
+    with pytest.raises(SavedModelError):
+        read_xml("My")

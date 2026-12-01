@@ -12,13 +12,16 @@
 
 import pytest
 
+from backend.connection_suggestions import suggest
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
 from backend.model_assembly import (
     Assembly,
     Connection,
     Unit,
     check,
+    choices_for,
     expected_inputs,
+    from_xml,
     input_state,
     is_identifier,
     open_inputs,
@@ -194,3 +197,48 @@ def test_array_connectors_join_only_with_the_same_size(inits):
     b = read_instance("B", {"elements": [connector("y", "RealOutput", dims={"typed": ["3"]})]})
     assembly = Assembly("X", [Unit("a", "A"), Unit("b", "B")], [Connection("a", "u", "b", "y")])
     assert any("Real[2]" in e and "Real[3]" in e for e in _errors(assembly, {"a": a, "b": b}, {}))
+
+
+# ── Reopening ────────────────────────────────────────────────────────────────
+
+def _rebuilt(choices, manual, suggestions) -> set[frozenset]:
+    """Connections the page makes from choices and proposals."""
+    built = {frozenset(c.ends()) for c in manual}
+    for s in suggestions:
+        key = f"{s.unit}.{s.connector.name}"
+        proposed = f"{s.proposed.unit}.{s.proposed.variable}" if s.proposed else None
+        source = choices.get(key, proposed)
+        if source:
+            unit, _, variable = source.partition(".")
+            built.add(frozenset(((s.unit, s.connector.name), (unit, variable))))
+    return built
+
+
+@pytest.mark.parametrize("connections", [
+    [],
+    [Connection("reg", "efdPu", "gen", "efdPu")],
+    [Connection("gen", "efdPu", "reg", "efdPu"), Connection("reg", "UsPu", "gen", "UPu")],
+    [Connection("gen", "switchOffSignal1", "reg", "switchOffSignal1")],
+    [Connection("gen", "UPu", "gen", "UStatorPu"), Connection("reg", "gone", "gen", "efdPu")],
+])
+def test_choices_give_back_the_connections_whatever_is_proposed(models, connections):
+    suggestions = suggest(models)
+    choices, manual = choices_for(connections, suggestions)
+    assert _rebuilt(choices, manual, suggestions) == {frozenset(c.ends()) for c in connections}
+
+
+def test_connections_that_are_those_proposed_need_no_choice(models):
+    suggestions = suggest(models)
+    proposed = [Connection(s.unit, s.connector.name, s.proposed.unit, s.proposed.variable)
+                for s in suggestions if s.proposed]
+    assert proposed and choices_for(proposed, suggestions) == ({}, [])
+
+
+def test_xml_is_read_back(assembly):
+    assert from_xml(to_xml(assembly)) == assembly
+
+
+@pytest.mark.parametrize("content", [b"", b"not xml", b"<a/>"])
+def test_xml_without_assembly(content):
+    with pytest.raises(ValueError):
+        from_xml(content)

@@ -18,6 +18,7 @@ import ModelAssemblyConnections from './ModelAssemblyConnections'
 import ModelAssemblyFiles from './ModelAssemblyFiles'
 import ModelAssemblyParameters from './ModelAssemblyParameters'
 import ModelAssemblyResult from './ModelAssemblyResult'
+import ModelAssemblySaved from './ModelAssemblySaved'
 import { FolderBar, ModelBrowser } from './ModelAssemblyModels'
 import {
   buildConnections, connectedPorts, openInitInputs, placeIssues, proposedInit, removeUnit, renameUnit, renameUnits, shortName, EMPTY_DRAFT, IDENTIFIER,
@@ -107,6 +108,9 @@ export default function ModelAssembly() {
   // Number of readings of the folder and of its files: what was asked before is asked again.
   const [reading, setReading] = useState(0)
   const [copying, setCopying] = useState(false)
+  // Number of saves and compilations: the list of saved models is asked again.
+  const [saves, setSaves] = useState(0)
+  const [note, setNote] = useState<string | null>(null)
   const [filesToWrite, setFilesToWrite] = useState(0)
 
   const latest = useRef(draft)
@@ -137,6 +141,7 @@ export default function ModelAssembly() {
   const read = async (request: () => Promise<{ data: FolderInfo }>) => {
     setBusy(true)
     setError(null)
+    setNote(null)
     try {
       await request()
       const res = await client.get<ModelsResponse>(`${API}/models`)
@@ -150,6 +155,13 @@ export default function ModelAssembly() {
       setBusy(false)
     }
   }
+
+  const openSaved = (name: string) => read(async () => {
+    const res = await client.post<FolderInfo & { draft: Draft; note: string | null }>(`${API}/saved/${name}/open`)
+    update(() => res.data.draft)
+    setNote(res.data.note)
+    return res
+  })
 
   // ── Saving the draft ───────────────────────────────────────────────────────
 
@@ -282,6 +294,14 @@ export default function ModelAssembly() {
               onReload={() => read(() => client.post(`${API}/reload`))}
               onFolder={folder => read(() => client.put(`${API}/folder`, { folder }))} />
           )}
+          {note && <Alert type="warning" showIcon closable={{ onClose: () => setNote(null) }} style={{ marginBottom: 16 }} description={note} />}
+          {library && (
+            <ModelAssemblySaved version={saves} busy={busy} current={draft.saved} replaces={units.length > 0} onOpen={openSaved}
+              onDeleted={name => {
+                update(d => (d.saved === name ? { ...d, saved: null } : d))
+                setReading(n => n + 1)
+              }} />
+          )}
           <GridRow gutter={16} style={{ marginBottom: 16 }}>
             <Col xs={24} xl={9}><ModelBrowser models={library?.models ?? []} loading={!library && !error} onAdd={addUnit} /></Col>
             <Col xs={24} xl={15}>
@@ -347,8 +367,8 @@ export default function ModelAssembly() {
             <ModelAssemblyResult draft={draft} built={built} issues={checked.of === wanted ? checked.issues : null}
               usability={checked.of === wanted ? checked.usability : null} onRename={renames => update(d => renameUnits(d, renames))}
               openInit={built ? openInitInputs(suggested.data.init_connect, built.inits) : []} filesToWrite={filesToWrite}
-              compileProblems={availability.compile_problems} onSaved={name => update(d => ({ ...d, saved: name }))}
-              onCompiled={() => setReading(n => n + 1)} />
+              compileProblems={availability.compile_problems} onSaved={name => { update(d => ({ ...d, saved: name })); setSaves(n => n + 1) }}
+              onCompiled={() => { setReading(n => n + 1); setSaves(n => n + 1) }} />
           )}
         </>
       )}
