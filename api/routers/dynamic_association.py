@@ -9,9 +9,11 @@
 #
 
 import json
+import logging
 import os
 import re
 import tempfile
+import threading
 import xml.etree.ElementTree as ET
 from typing import Any, Literal
 
@@ -681,6 +683,7 @@ class CustomModelRequest(BaseModel):
 
 # (executable, version) -> category interfaces; executable -> (stamp, ddb symbols).
 _interfaces: dict[tuple[str, str], dict] = {}
+_interfaces_lock = threading.Lock()
 _ddb_symbols: dict[str, tuple[int, dict[str, tuple[list[str], list[str]]]]] = {}
 
 
@@ -741,6 +744,19 @@ def _category_interfaces(exe: str, version: str) -> dict:
         interface["automation"] = "automation" in probe
     _interfaces[(exe, version)] = interfaces
     return interfaces
+
+
+def powsybl_interfaces(session: UserSession) -> dict[str, dict]:
+    """What PowSyBl uses of a model of each category; empty when it cannot be known."""
+    selected = _selected_dynawo(session)
+    if selected is None:
+        return {}
+    try:
+        with _interfaces_lock:
+            return _category_interfaces(*selected)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("PowSyBl categories not determined: %s", exc)
+        return {}
 
 
 def _custom_candidates(session: UserSession, category: str) -> tuple[str, list[str]]:

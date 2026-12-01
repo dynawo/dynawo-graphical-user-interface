@@ -154,6 +154,10 @@ export function renameUnit(draft: Draft, from: string, to: string): Draft {
   }
 }
 
+/** Several units renamed at once. */
+export const renameUnits = (draft: Draft, renames: Record<string, string>): Draft =>
+  Object.entries(renames).reduce((d, [from, to]) => renameUnit(d, from, to), draft)
+
 export function removeUnit(draft: Draft, unit: string): Draft {
   const of = (port: string | null) => port !== null && splitPort(port)[0] === unit
   const choices = (c: Choices) => Object.fromEntries(Object.entries(c).filter(([k, v]) => !of(k) && !of(v)))
@@ -317,6 +321,11 @@ export const isInside = (folder: string, parent: string) =>
 export function openInitInputs(rows: Row[], built: Built[]): string[] {
   const connected = connectedPorts(built)
   return rows.filter(r => r.connector.direction === 'input').map(rowKey).filter(key => !connected.has(key))
+}
+
+// Whether PowSyBl can use the assembly: in these categories, or once ids are changed, or what the closest category lacks.
+export interface Usability {
+  categories: string[]; renames: Record<string, string>; closest: string | null; missing: string[]
 }
 
 export interface Compilation {

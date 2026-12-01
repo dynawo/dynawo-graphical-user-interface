@@ -20,9 +20,9 @@ import ModelAssemblyParameters from './ModelAssemblyParameters'
 import ModelAssemblyResult from './ModelAssemblyResult'
 import { FolderBar, ModelBrowser } from './ModelAssemblyModels'
 import {
-  buildConnections, connectedPorts, openInitInputs, placeIssues, proposedInit, removeUnit, renameUnit, shortName, EMPTY_DRAFT, IDENTIFIER,
+  buildConnections, connectedPorts, openInitInputs, placeIssues, proposedInit, removeUnit, renameUnit, renameUnits, shortName, EMPTY_DRAFT, IDENTIFIER,
   type Availability, type Draft, type FolderInfo, type InitCandidate, type Issue, type ModelInfo, type ModelsResponse,
-  type PlacedIssue, type Suggestions, type Unit,
+  type PlacedIssue, type Suggestions, type Unit, type Usability,
 } from './modelAssembly'
 
 const { Text, Title } = Typography
@@ -102,7 +102,8 @@ export default function ModelAssembly() {
   const [infos, setInfos] = useState<Record<string, ModelInfo>>({})
   // Proposals, for the units of `of`.
   const [suggested, setSuggested] = useState<{ of: string; data: Suggestions }>({ of: signature([]), data: NO_SUGGESTIONS })
-  const [checked, setChecked] = useState<{ of: string; issues: PlacedIssue[] }>({ of: signature([]), issues: [] })
+  const [checked, setChecked] = useState<{ of: string; issues: PlacedIssue[]; usability: Usability | null }>(
+    { of: signature([]), issues: [], usability: null })
   // Number of readings of the folder and of its files: what was asked before is asked again.
   const [reading, setReading] = useState(0)
   const [copying, setCopying] = useState(false)
@@ -185,10 +186,13 @@ export default function ModelAssembly() {
     const timer = setTimeout(() => {
       const connects = buildConnections(suggested.data.connect, draft.choices, draft.manual)
       const inits = buildConnections(suggested.data.init_connect, draft.init_choices, draft.init_manual)
-      client.post<{ issues: Issue[] }>(`${API}/check`, {
+      client.post<{ issues: Issue[]; usability: Usability | null }>(`${API}/check`, {
         name: draft.name, units, connects: connects.map(b => b.connection), init_connects: inits.map(b => b.connection),
       })
-        .then(res => { if (!dropped) setChecked({ of: wanted, issues: placeIssues(res.data.issues, connects, inits) }) })
+        .then(res => {
+          if (dropped) return
+          setChecked({ of: wanted, issues: placeIssues(res.data.issues, connects, inits), usability: res.data.usability })
+        })
         .catch(err => { if (!dropped) setError(errorDetail(err, 'Could not check the assembly')) })
     }, 250)
     return () => { dropped = true; clearTimeout(timer) }
@@ -341,6 +345,7 @@ export default function ModelAssembly() {
           {units.length > 0 && library && <ModelAssemblyParameters units={units} reading={reading} />}
           {library && (
             <ModelAssemblyResult draft={draft} built={built} issues={checked.of === wanted ? checked.issues : null}
+              usability={checked.of === wanted ? checked.usability : null} onRename={renames => update(d => renameUnits(d, renames))}
               openInit={built ? openInitInputs(suggested.data.init_connect, built.inits) : []} filesToWrite={filesToWrite}
               compileProblems={availability.compile_problems} onSaved={name => update(d => ({ ...d, saved: name }))}
               onCompiled={() => setReading(n => n + 1)} />
