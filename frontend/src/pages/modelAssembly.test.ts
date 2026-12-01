@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  buildConnections, candidateGroups, filesToFix, isInside, needOf, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  buildConnections, candidateGroups, extvarNeed, filesToWrite, isInside, mandatoryNeed, needOf, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
   removeUnit, renameUnit, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
   type Connector, type Draft, type EditedVariable, type FileStates, type Row,
 } from './modelAssembly'
@@ -168,11 +168,31 @@ describe('files of the models', () => {
   const edited = (extra: Partial<EditedVariable> = {}): EditedVariable =>
     ({ id: 'x', type: 'continuous', optional: false, default: null, size: null, source: 'file', declared: true, ...extra })
 
-  it('count those to look at', () => {
-    const states = (extvar: FileStates['extvar'], mandatory: FileStates['mandatory'], error: string | null = null) =>
-      ({ name: 'A', extvar, mandatory, error })
-    expect(filesToFix([states('ok', 'not_needed'), states(null, 'ok')])).toBe(0)
-    expect(filesToFix([states('missing', 'different'), states(null, null, 'cannot be read')])).toBe(3)
+  const file = (extra: Partial<FileStates> = {}): FileStates =>
+    ({ name: 'A.Reg', extvar: 'ok', mandatory: 'ok', error: null, undeclared: [], unknown: [], parameters: [], ...extra })
+  const regs = [{ id: 'r1', model: 'A.Reg', init: null }, { id: 'r2', model: 'A.Reg', init: null }]
+
+  it('an .extvar is needed only for what is left unconnected', () => {
+    const missing = file({ extvar: 'missing', undeclared: ['x'] })
+    expect(extvarNeed(missing, regs, new Set(['r1.x']))).toBe('Needed: r2.x not connected')
+    expect(extvarNeed(missing, regs, new Set(['r1.x', 'r2.x']))).toBeNull()
+  })
+
+  it('an .extvar that exists may leave out variables, not declare some the model no longer has', () => {
+    expect(extvarNeed(file({ extvar: 'different', undeclared: ['x'] }), regs, new Set())).toBeNull()
+    expect(extvarNeed(file({ extvar: 'different', unknown: ['old'] }), regs, new Set())).toContain('old')
+  })
+
+  it('a .mandatoryParam needs every parameter, extra ones do not matter', () => {
+    expect(mandatoryNeed(file({ mandatory: 'different' }))).toBeNull()
+    expect(mandatoryNeed(file({ mandatory: 'different', parameters: ['K'] }))).toBe('Without K')
+    expect(mandatoryNeed(file({ parameters: ['a', 'b', 'c', 'd', 'e', 'f'] }))).toBe('Without a, b, c, d and 2 more')
+  })
+
+  it('are counted when they have to be written', () => {
+    const files = [file(), file({ extvar: 'missing', undeclared: ['x'], parameters: ['K'] }), file({ error: 'cannot be read' })]
+    expect(filesToWrite(files, regs, new Set())).toBe(3)
+    expect(filesToWrite([file()], regs, new Set())).toBe(0)
   })
 
   it('an external variable is to connect, optional, or has a default value', () => {

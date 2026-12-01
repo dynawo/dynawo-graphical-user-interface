@@ -20,15 +20,16 @@ interface FolderBarProps {
   folder: FolderInfo
   dynawoLibrary: string
   busy: boolean
+  copying: boolean  // the copy of the library is being set
+  onCopying: (copying: boolean) => void
   onFolder: (path: string) => void  // empty: the library of the Dynawo
   onCopy: (parent: string, name: string) => void
   onReload: () => void
 }
 
 /** The folder the models are read from. */
-export function FolderBar({ folder, dynawoLibrary, busy, onFolder, onCopy, onReload }: FolderBarProps) {
+export function FolderBar({ folder, dynawoLibrary, busy, copying, onCopying, onFolder, onCopy, onReload }: FolderBarProps) {
   const [picking, setPicking] = useState(false)
-  const [copying, setCopying] = useState(false)
   const [copyName, setCopyName] = useState('dynawo_library')
   const inDynawo = isInside(folder.folder, dynawoLibrary)
   return (
@@ -53,7 +54,7 @@ export function FolderBar({ folder, dynawoLibrary, busy, onFolder, onCopy, onRel
           <Text type="secondary" style={{ fontSize: 12 }}>
             Changes made in this folder are lost if this Dynawo is installed again, and every later assembly uses them.{' '}
             <Button size="small" type="link" icon={<CopyOutlined />} style={{ padding: 0, height: 'auto', fontSize: 12 }}
-              disabled={busy} onClick={() => setCopying(true)}>
+              disabled={busy} onClick={() => onCopying(true)}>
               Make a copy to work on…
             </Button>
           </Text>
@@ -84,7 +85,7 @@ export function FolderBar({ folder, dynawoLibrary, busy, onFolder, onCopy, onRel
             onSelect={path => { setPicking(false); onFolder(path) }} />
         </div>
       </Modal>
-      <Modal title="Copy of the library" open={copying} footer={null} width={640} destroyOnHidden onCancel={() => setCopying(false)}>
+      <Modal title="Copy of the library" open={copying} footer={null} width={640} destroyOnHidden onCancel={() => onCopying(false)}>
         <Space orientation="vertical" style={{ width: '100%' }}>
           <Text type="secondary">
             The Modelica library is copied to a new folder, which is then read in place of the one of the Dynawo. Choose
@@ -94,8 +95,8 @@ export function FolderBar({ folder, dynawoLibrary, busy, onFolder, onCopy, onRel
             <Text>Name of the new folder</Text>
             <Input size="small" style={{ width: 260 }} value={copyName} onChange={e => setCopyName(e.target.value)} />
           </Space>
-          <DirectoryPicker onCancel={() => setCopying(false)}
-            onSelect={parent => { setCopying(false); onCopy(parent, copyName) }} />
+          <DirectoryPicker onCancel={() => onCopying(false)}
+            onSelect={parent => { onCopying(false); onCopy(parent, copyName) }} />
         </Space>
       </Modal>
     </Card>

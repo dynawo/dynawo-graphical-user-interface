@@ -11,6 +11,7 @@
 """Endpoints to read Modelica models and combine them into an assembly."""
 
 import os
+import re
 import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -192,15 +193,25 @@ def _files(inspector: ModelicaInspector, name: str) -> dict[str, FileReport | No
 
 
 def _file_states(inspector: ModelicaInspector, units: list[Unit]) -> list[dict]:
-    """State of the files of every model of an assembly."""
+    """State of the files of every model of an assembly. `undeclared`: its
+    inputs and terminals not in its .extvar, `unknown`: what the .extvar
+    declares but the model no longer has, `parameters`: those not in its
+    .mandatoryParam."""
     states = []
     for name in dict.fromkeys(n for u in units for n in (u.model, u.init) if n):
         try:
             reports = _files(inspector, name)
         except (InspectorError, ModelFileError) as exc:
-            states.append({"name": name, "extvar": None, "mandatory": None, "error": str(exc)})
+            states.append({"name": name, "extvar": None, "mandatory": None, "undeclared": [], "unknown": [],
+                           "parameters": [], "error": str(exc)})
             continue
-        states.append({"name": name, "error": None, **{k: r.state if r else None for k, r in reports.items()}})
+        extvar, mandatory = reports["extvar"], reports["mandatory"]
+        states.append({
+            "name": name, "error": None, **{k: r.state if r else None for k, r in reports.items()},
+            "undeclared": list(dict.fromkeys(re.split(r"[.\[]", v["id"])[0] for v in extvar.missing)) if extvar else [],
+            "unknown": [v["id"] for v in extvar.unknown] if extvar else [],
+            "parameters": [p["name"] for p in mandatory.missing],
+        })
     return states
 
 

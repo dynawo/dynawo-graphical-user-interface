@@ -236,7 +236,12 @@ export function candidateGroups(row: Row): { label: string; ports: string[] }[] 
 // ── Files of the models ──────────────────────────────────────────────────────
 
 export type FileState = 'ok' | 'missing' | 'different' | 'unreadable' | 'not_needed'
-export interface FileStates { name: string; extvar: FileState | null; mandatory: FileState | null; error: string | null }
+// undeclared: inputs and terminals not in the .extvar; unknown: declared there but no longer in the model;
+// parameters: those not in the .mandatoryParam.
+export interface FileStates {
+  name: string; extvar: FileState | null; mandatory: FileState | null; error: string | null
+  undeclared: string[]; unknown: string[]; parameters: string[]
+}
 
 export interface ExternalVariable { id: string; type: string; optional: boolean; default: string | null; size: number | null }
 // source: where a declaration comes from, "file" when it is already there.
@@ -251,11 +256,31 @@ export interface FilesResponse { name: string; extvar: ExtvarReport | null; mand
 export interface ParameterToGive { unit: string; name: string; type: string; description: string; init: boolean }
 export interface UnitParameters { unit: string; parameters: ParameterToGive[]; error: string | null }
 
-export const toFix = (state: FileState | null) => state === 'missing' || state === 'different' || state === 'unreadable'
+/** A list cut after the first names. */
+export const fewNames = (names: string[], shown = 4) =>
+  names.length > shown ? `${names.slice(0, shown).join(', ')} and ${names.length - shown} more` : names.join(', ')
 
-/** Files to look at, the models of an assembly having none when it is 0. */
-export const filesToFix = (files: FileStates[]) =>
-  files.reduce((n, f) => n + Number(toFix(f.extvar)) + Number(toFix(f.mandatory)) + Number(f.error !== null), 0)
+/** Why the .extvar of a model has to be written, null when it has not: an .extvar is only needed for what the
+ *  assembly leaves unconnected, and one that exists may leave out variables that have their equation in the model. */
+export function extvarNeed(file: FileStates, units: Unit[], connected: Set<string>): string | null {
+  if (file.extvar === 'unreadable') return 'The file cannot be read'
+  if (file.unknown.length > 0) return `Declares ${fewNames(file.unknown)}, no longer in the model`
+  if (file.extvar !== 'missing') return null
+  const open = units.filter(u => u.model === file.name)
+    .flatMap(u => file.undeclared.map(v => portKey(u.id, v))).filter(port => !connected.has(port))
+  return open.length > 0 ? `Needed: ${fewNames(open)} not connected` : null
+}
+
+/** Why the .mandatoryParam of a model has to be written, null when it has not. */
+export function mandatoryNeed(file: FileStates): string | null {
+  if (file.mandatory === 'unreadable') return 'The file cannot be read'
+  return file.parameters.length > 0 ? `Without ${fewNames(file.parameters)}` : null
+}
+
+/** Number of files to write. */
+export const filesToWrite = (files: FileStates[], units: Unit[], connected: Set<string>) =>
+  files.reduce((n, f) => n + Number(extvarNeed(f, units, connected) !== null) + Number(mandatoryNeed(f) !== null)
+    + Number(f.error !== null), 0)
 
 // How an external variable gets its value when it is not connected in the assembly.
 export type Need = 'connect' | 'optional' | 'default'

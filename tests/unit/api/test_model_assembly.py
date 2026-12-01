@@ -190,6 +190,15 @@ def test_state_of_the_files_of_an_assembly(client, dynawo):
     assert {f["name"]: (f["extvar"], f["mandatory"]) for f in files} == {
         "Dynawo.Gen": ("missing", "missing"), "Dynawo.Gen_INIT": (None, "missing"),
         "Dynawo.Reg": ("missing", "missing"), "Dynawo.Reg_INIT": (None, "missing")}
+    assert files[0]["undeclared"] == ["efdPu", "terminal", "switchOffSignal1"]
+    assert files[0]["parameters"] == ["SNom", "Efd0Pu"] and files[1]["undeclared"] == []
+
+
+def test_variable_declared_but_no_longer_in_the_model(client, dynawo):
+    (dynawo.library / "Reg.extvar").write_text(
+        '<external_variables xmlns="http://www.rte-france.com/dynawo"><variable id="old" type="continuous"/></external_variables>')
+    files = client.post("/api/model-assembly/files", json={"units": UNITS}).json()["files"]
+    assert {f["name"]: f["unknown"] for f in files}["Dynawo.Reg"] == ["old"]
 
 
 def test_reading_the_files_writes_nothing(client, dynawo):

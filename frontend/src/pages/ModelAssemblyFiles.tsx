@@ -9,12 +9,12 @@
 //
 
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Input, InputNumber, Modal, Select, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd'
+import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Modal, Select, Space, Spin, Table, Tag, Tooltip, Typography, theme } from 'antd'
 import { EditOutlined } from '@ant-design/icons'
 import client from '../api/client'
 import { errorDetail, errorStatus } from '../api/errors'
 import {
-  filesToFix, isInside, needOf, shortName, toFix, variableProblem, variablesToWrite, withNeed,
+  extvarNeed, filesToWrite, isInside, mandatoryNeed, needOf, shortName, variableProblem, variablesToWrite, withNeed,
   type EditedVariable, type ExtvarReport, type FilesResponse, type FileState, type FileStates, type MandatoryReport, type Need,
   type Unit,
 } from './modelAssembly'
@@ -23,12 +23,8 @@ const { Text } = Typography
 
 const API = '/model-assembly/files'
 
-const STATE: Record<FileState, { label: string; color?: string }> = {
-  ok: { label: 'up to date', color: 'green' },
-  missing: { label: 'missing', color: 'red' },
-  different: { label: 'differs from the model', color: 'orange' },
-  unreadable: { label: 'unreadable', color: 'red' },
-  not_needed: { label: 'not needed' },
+const STATE: Record<FileState, string> = {
+  ok: 'up to date', missing: 'no file', different: 'differs from the model', unreadable: 'unreadable', not_needed: 'no file',
 }
 
 const NEEDS: { value: Need; label: string }[] = [
@@ -39,8 +35,8 @@ const NEEDS: { value: Need; label: string }[] = [
 
 const SOURCE = {
   file: { label: 'in the file', help: undefined },
-  inherited: { label: 'new', help: 'As the model it extends declares it' },
-  model: { label: 'new', help: 'Proposed from the model: to check' },
+  inherited: { label: 'not in the file', help: 'As the model it extends declares it' },
+  model: { label: 'not in the file', help: 'Proposed from the model: to check' },
 }
 
 const TYPES = ['continuous', 'discrete', 'boolean', 'continuousArray', 'discreteArray'].map(t => ({ value: t, label: t }))
@@ -60,7 +56,7 @@ function ExtvarEditor({ report, variables, onVariables }: EditorProps<ExtvarRepo
     <Space orientation="vertical" style={{ width: '100%' }} size={12}>
       <Text type="secondary">
         The variables whose equation is outside the model. Those to connect must be connected in the assembly or in the
-        .dyd; untick a variable that has its equation in the model.
+        .dyd. Leave out a variable that has its equation in the model.
       </Text>
       {report.unknown.length > 0 && (
         <Alert type="warning" showIcon description={`No longer in the model, left out when writing: ${report.unknown.map(v => v.id).join(', ')}`} />
@@ -97,7 +93,7 @@ function ExtvarEditor({ report, variables, onVariables }: EditorProps<ExtvarRepo
             </Space>
           )
         } },
-        { title: '', width: 90, render: (_, v) => (
+        { title: '', width: 110, render: (_, v) => (
           <Tooltip title={SOURCE[v.source].help}><Tag color={v.source === 'file' ? undefined : 'blue'}>{SOURCE[v.source].label}</Tag></Tooltip>
         ) },
       ]} />
@@ -117,7 +113,7 @@ function MandatoryView({ report }: { report: MandatoryReport }) {
         </>} />
       )}
       {report.unknown.length > 0 && (
-        <Alert type="warning" showIcon description={`In the file only, left out when writing: ${list(report.unknown)}`} />
+        <Alert type="info" showIcon description={`In the file only, left out when writing: ${list(report.unknown)}`} />
       )}
       <Table size="small" rowKey="name" dataSource={report.content} pagination={{ pageSize: 10, hideOnSinglePage: true }}
         columns={[{ title: 'Parameter', dataIndex: 'name' }, { title: 'Type', dataIndex: 'type' }]} />
@@ -129,17 +125,19 @@ interface FileModalProps {
   name: string
   kind: FileKind
   dynawoLibrary: string
+  onCopyLibrary: () => void
   onClose: () => void
   onWritten: () => void
 }
 
 /** A file of a model compared with the model, to be written when asked. */
-function FileModal({ name, kind, dynawoLibrary, onClose, onWritten }: FileModalProps) {
+function FileModal({ name, kind, dynawoLibrary, onCopyLibrary, onClose, onWritten }: FileModalProps) {
   const [files, setFiles] = useState<FilesResponse | null>(null)
   const [variables, setVariables] = useState<EditedVariable[]>([])
   const [error, setError] = useState<string | null>(null)
   const [writing, setWriting] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [confirming, setConfirming] = useState(false)
 
   useEffect(() => {
     let dropped = false
@@ -147,7 +145,9 @@ function FileModal({ name, kind, dynawoLibrary, onClose, onWritten }: FileModalP
       .then(res => {
         if (dropped) return
         setFiles(res.data)
-        setVariables((res.data.extvar?.content ?? []).map(v => ({ ...v, declared: true })))
+        // An existing file may leave variables out on purpose.
+        const extvar = res.data.extvar
+        setVariables((extvar?.content ?? []).map(v => ({ ...v, declared: v.source === 'file' || extvar?.token === null })))
       })
       .catch(err => { if (!dropped) setError(errorDetail(err, 'The files could not be read')) })
     return () => { dropped = true }
@@ -156,6 +156,7 @@ function FileModal({ name, kind, dynawoLibrary, onClose, onWritten }: FileModalP
   const report = files?.[kind] ?? null
   const write = async () => {
     if (!report) return
+    setConfirming(false)
     setWriting(true)
     setError(null)
     try {
@@ -175,15 +176,17 @@ function FileModal({ name, kind, dynawoLibrary, onClose, onWritten }: FileModalP
 
   const ready = kind === 'extvar'
     ? variables.some(v => v.declared) && !variables.some(v => v.declared && variableProblem(v))
-    : report !== null && toFix(report.state)
+    : report !== null && ['missing', 'different', 'unreadable'].includes(report.state)
+  const inDynawo = report !== null && isInside(report.path, dynawoLibrary)
+  const replaces = inDynawo && report.token !== null
   return (
     <Modal title={`${kind === 'extvar' ? 'External variables' : 'Mandatory parameters'} of ${shortName(name)}`} open width={820}
-      onCancel={onClose} okText={report?.token === null ? 'Create the file' : 'Write the file'} onOk={write} confirmLoading={writing}
+      onCancel={onClose} okText={report?.token === null ? 'Create the file' : 'Write the file'} onOk={() => (replaces ? setConfirming(true) : write())} confirmLoading={writing}
       okButtonProps={{ disabled: !ready }}>
       <Space orientation="vertical" style={{ width: '100%' }} size={12}>
         {error && <Alert type="error" showIcon description={error} />}
-        {report && <Space wrap><Text code>{report.path}</Text><Tag color={STATE[report.state].color}>{STATE[report.state].label}</Tag></Space>}
-        {report && isInside(report.path, dynawoLibrary) && (
+        {report && <Space wrap><Text code>{report.path}</Text><Tag>{STATE[report.state]}</Tag></Space>}
+        {inDynawo && (
           <Text type="secondary" style={{ fontSize: 12 }}>
             This file is in the selected Dynawo: it is lost if this Dynawo is installed again.
           </Text>
@@ -192,21 +195,32 @@ function FileModal({ name, kind, dynawoLibrary, onClose, onWritten }: FileModalP
         {files?.extvar && kind === 'extvar' && <ExtvarEditor report={files.extvar} variables={variables} onVariables={setVariables} />}
         {files && kind === 'mandatory' && <MandatoryView report={files.mandatory} />}
       </Space>
+      <Modal title="Replace a file of the Dynawo?" open={confirming} onCancel={() => setConfirming(false)} footer={[
+        <Button key="cancel" onClick={() => setConfirming(false)}>Cancel</Button>,
+        <Button key="copy" onClick={() => { onClose(); onCopyLibrary() }}>Make a copy to work on…</Button>,
+        <Button key="replace" danger type="primary" onClick={write}>Replace</Button>,
+      ]}>
+        The file in the selected Dynawo is replaced and no backup is kept: every later assembly using{' '}
+        {shortName(name)} gets the new one.
+      </Modal>
     </Modal>
   )
 }
 
 interface Props {
   units: Unit[]
+  connected: Set<string> | null  // connected "unit.variable", null while not known
   reading: number  // asked again when it changes
   dynawoLibrary: string
+  onCopyLibrary: () => void
   onWritten: () => void
 }
 
 /** The .extvar and .mandatoryParam of the models of the assembly. */
-export default function ModelAssemblyFiles({ units, reading, dynawoLibrary, onWritten }: Props) {
+export default function ModelAssemblyFiles({ units, connected, reading, dynawoLibrary, onCopyLibrary, onWritten }: Props) {
   const [files, setFiles] = useState<FileStates[]>([])
   const [error, setError] = useState<string | null>(null)
+  const { token } = theme.useToken()
   const [opened, setOpened] = useState<{ name: string; kind: FileKind } | null>(null)
   const wanted = JSON.stringify(units)
 
@@ -218,36 +232,44 @@ export default function ModelAssemblyFiles({ units, reading, dynawoLibrary, onWr
     return () => { dropped = true }
   }, [wanted, reading])
 
-  const count = filesToFix(files)
-  const state = (file: FileStates, kind: FileKind) => {
-    const value = file[kind]
-    if (value === null) return null
+  const count = connected ? filesToWrite(files, units, connected) : 0
+  const [folded, setFolded] = useState<boolean | null>(null)  // null: open when there is a file to write
+  const open = folded === null ? count > 0 : !folded
+  const cell = (file: FileStates, kind: FileKind) => {
+    const state = file[kind]
+    if (state === null) return null
+    const need = kind === 'mandatory' ? mandatoryNeed(file) : connected && extvarNeed(file, units, connected)
+    const missing = state === 'missing' || state === 'not_needed'
     return (
-      <Space size={0}>
-        <Tag color={STATE[value].color}>{STATE[value].label}</Tag>
+      <Space size={0} wrap>
+        {need ? <Tag color="red">to write</Tag> : <Tag color={missing ? undefined : 'green'}>{missing ? 'not needed' : 'nothing to do'}</Tag>}
         <Button size="small" type="text" icon={<EditOutlined />} aria-label={`${kind} of ${file.name}`}
           onClick={() => setOpened({ name: file.name, kind })} />
+        {need && <Text type="danger" style={{ fontSize: 12 }}>{need}</Text>}
       </Space>
     )
   }
   return (
-    <Card title="Files of the models" size="small" style={{ marginBottom: 16 }} data-kind="files"
-      extra={<Text type={count ? 'warning' : 'secondary'}>{count ? `${count} to look at` : 'up to date'}</Text>}>
-      <Space orientation="vertical" style={{ width: '100%' }} size={8}>
-        {error && <Alert type="error" showIcon description={error} />}
-        {files.some(f => f.extvar === 'missing') && (
-          <Alert type="warning" showIcon description="A model without its .extvar does not compile when it has inputs or terminals not connected here." />
-        )}
-        <Table<FileStates> size="small" rowKey="name" dataSource={files} pagination={false} columns={[
-          { title: 'Model', render: (_, f) => <Tooltip title={f.name}>{shortName(f.name)}</Tooltip> },
-          { title: '.extvar', render: (_, f) => (f.error ? <Text type="danger" style={{ fontSize: 12 }}>{f.error}</Text> : state(f, 'extvar')) },
-          { title: '.mandatoryParam', render: (_, f) => state(f, 'mandatory') },
-        ]} />
-      </Space>
+    <div data-kind="files" style={{ marginBottom: 16 }}>
+      <Collapse activeKey={open ? ['files'] : []} onChange={keys => setFolded(keys.length === 0)} items={[{
+        key: 'files',
+        label: <Text strong>Files of the models</Text>,
+        extra: <Text type={count ? 'danger' : 'secondary'}>{count ? `${count} to write` : 'nothing to do'}</Text>,
+        children: (
+          <Space orientation="vertical" style={{ width: '100%' }} size={8}>
+            {error && <Alert type="error" showIcon description={error} />}
+            <Table<FileStates> size="small" rowKey="name" dataSource={files} pagination={false} columns={[
+              { title: 'Model', render: (_, f) => <Tooltip title={f.name}>{shortName(f.name)}</Tooltip> },
+              { title: '.extvar', render: (_, f) => (f.error ? <Text type="danger" style={{ fontSize: 12 }}>{f.error}</Text> : cell(f, 'extvar')) },
+              { title: '.mandatoryParam', render: (_, f) => cell(f, 'mandatory') },
+            ]} />
+          </Space>
+        ),
+      }]} style={{ background: token.colorBgContainer }} />
       {opened && (
-        <FileModal key={`${opened.kind} ${opened.name}`} {...opened} dynawoLibrary={dynawoLibrary}
+        <FileModal key={`${opened.kind} ${opened.name}`} {...opened} dynawoLibrary={dynawoLibrary} onCopyLibrary={onCopyLibrary}
           onClose={() => setOpened(null)} onWritten={onWritten} />
       )}
-    </Card>
+    </div>
   )
 }
