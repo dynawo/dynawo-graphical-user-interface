@@ -1,0 +1,115 @@
+//
+// Copyright (c) 2026, RTE (http://www.rte-france.com)
+// See AUTHORS.txt
+// All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, you can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
+//
+
+import { useMemo, useState } from 'react'
+import { Alert, Button, Card, Empty, Input, Modal, Space, Spin, Tooltip, Tree, Typography, theme } from 'antd'
+import { FolderOpenOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons'
+import DirectoryPicker from './DirectoryPicker'
+import { modelTree, packageKeys, singlePackages, type FolderInfo, type ModelEntry, type TreeNode } from './modelAssembly'
+
+const { Text } = Typography
+
+interface FolderBarProps {
+  folder: FolderInfo
+  busy: boolean
+  onFolder: (path: string) => void  // empty: the library of the Dynawo
+  onReload: () => void
+}
+
+/** The folder the models are read from. */
+export function FolderBar({ folder, busy, onFolder, onReload }: FolderBarProps) {
+  const [picking, setPicking] = useState(false)
+  return (
+    <Card size="small" style={{ marginBottom: 16 }}>
+      <Space orientation="vertical" style={{ width: '100%' }}>
+        <Space wrap>
+          <Text>Modelica folder</Text>
+          <Text code>{folder.folder}</Text>
+          {folder.default && <Text type="secondary">library of the selected Dynawo</Text>}
+          <Button size="small" icon={<FolderOpenOutlined />} disabled={busy} onClick={() => setPicking(true)}>Choose…</Button>
+          {!folder.default && (
+            <Button size="small" icon={<UndoOutlined />} disabled={busy} onClick={() => onFolder('')}>Library of the Dynawo</Button>
+          )}
+          <Tooltip title="Read the files again, after changing them in OMEdit for instance">
+            <Button size="small" icon={<ReloadOutlined />} loading={busy} onClick={onReload}>Reload</Button>
+          </Tooltip>
+        </Space>
+        {!folder.default && folder.library_dir !== folder.folder && (
+          <Text type="secondary" style={{ fontSize: 12 }}>Its models are added to the library in {folder.library_dir}</Text>
+        )}
+        {folder.problems.length > 0 && (
+          <Alert type="warning" showIcon description={<>
+            Files that cannot be read:
+            <ul style={{ margin: '4px 0' }}>
+              {folder.problems.map((p, i) => (
+                <li key={i}>{p.file && <Text code>{p.file}{p.line ? `:${p.line}` : ''}</Text>} {p.message}</li>
+              ))}
+            </ul>
+          </>} />
+        )}
+      </Space>
+      <Modal title="Modelica folder" open={picking} footer={null} width={640} destroyOnHidden onCancel={() => setPicking(false)}>
+        <Text type="secondary">
+          A Dynawo library (or a folder of one) is read in place of the one of the selected Dynawo; the models of any
+          other folder are added to it.
+        </Text>
+        <div style={{ marginTop: 12 }}>
+          <DirectoryPicker initialPath={folder.folder} onCancel={() => setPicking(false)}
+            onSelect={path => { setPicking(false); onFolder(path) }} />
+        </div>
+      </Modal>
+    </Card>
+  )
+}
+
+interface ModelBrowserProps {
+  models: ModelEntry[]
+  loading: boolean
+  onAdd: (model: string) => void
+}
+
+/** The models that can be added, by package. */
+export function ModelBrowser({ models, loading, onAdd }: ModelBrowserProps) {
+  const { token } = theme.useToken()
+  const [search, setSearch] = useState('')
+  const [opened, setOpened] = useState<string[] | null>(null)
+  const tree = useMemo(() => modelTree(models, search), [models, search])
+  const found = useMemo(() => packageKeys(tree), [tree])
+  const searching = search.trim() !== ''
+  const expanded = searching ? found : opened ?? singlePackages(tree)
+
+  const title = (node: TreeNode) => {
+    const { model } = node
+    if (!model) return <Text>{node.label}</Text>
+    return (
+      <span title={`${model.name}\n${model.description}`} style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+        <Button type="text" size="small" icon={<PlusOutlined style={{ color: token.colorPrimary }} />}
+          aria-label={`Add ${model.name}`} onClick={e => { e.stopPropagation(); onAdd(model.name) }} />
+        <Text>{node.label}</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>{model.description}</Text>
+      </span>
+    )
+  }
+
+  return (
+    <Card title="Models" size="small" style={{ height: '100%' }}
+      extra={<Text type="secondary">{loading ? '' : `${models.length} models`}</Text>}>
+      <Input.Search allowClear placeholder="Search by name or description" value={search}
+        onChange={e => setSearch(e.target.value)} style={{ marginBottom: 8 }} />
+      <Spin spinning={loading}>
+        {tree.length === 0 && !loading
+          ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No model" />
+          : <Tree<TreeNode> blockNode style={{ overflowX: 'hidden' }} selectable={false} height={420} treeData={tree} titleRender={title} expandedKeys={expanded}
+              expandAction="click"
+              onExpand={keys => { if (!searching) setOpened(keys as string[]) }} />}
+      </Spin>
+    </Card>
+  )
+}

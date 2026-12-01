@@ -1,0 +1,165 @@
+//
+// Copyright (c) 2026, RTE (http://www.rte-france.com)
+// See AUTHORS.txt
+// All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, you can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
+//
+
+import { describe, expect, it } from 'vitest'
+import {
+  buildConnections, candidateGroups, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  removeUnit, renameUnit, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
+  type Connector, type Draft, type Row,
+} from './modelAssembly'
+
+const input = (name: string): Connector => ({ name, type: 'Real', direction: 'input', dims: [], description: '' })
+
+// `sources`: candidates as "unit.variable", the first being the proposal.
+function row(unit: string, variable: string, sources: string[] = [], extra: Partial<Row> = {}): Row {
+  const candidates = sources.map(s => {
+    const [u, v] = splitPort(s)
+    return { unit: u, variable: v, reason: 'same_name' }
+  })
+  return { unit, connector: input(variable), candidates, proposed: candidates[0] ?? null, state: 'to_connect', ...extra }
+}
+
+const GEN = row('gen', 'efdPu', ['reg.efdPu', 'gov.other'])
+const REG = row('reg', 'UsPu', ['gen.UStatorPu'])
+
+describe('connections', () => {
+  it('follow the proposals until the user chooses', () => {
+    expect(buildConnections([GEN, REG], {}, []).map(b => b.connection)).toEqual([
+      { id1: 'gen', var1: 'efdPu', id2: 'reg', var2: 'efdPu' },
+      { id1: 'reg', var1: 'UsPu', id2: 'gen', var2: 'UStatorPu' },
+    ])
+  })
+
+  it('follow the choices, left open included', () => {
+    const choices = choose(REG, null, choose(GEN, 'gov.other', {}))
+    expect(choices).toEqual({ 'gen.efdPu': 'gov.other', 'reg.UsPu': null })
+    expect(buildConnections([GEN, REG], choices, []).map(b => b.connection.id2)).toEqual(['gov'])
+    expect(isChosen(GEN, choices)).toBe(true)
+  })
+
+  it('choosing the proposal again forgets the choice', () => {
+    expect(choose(GEN, 'reg.efdPu', { 'gen.efdPu': 'gov.other' })).toEqual({})
+    expect(sourceOf(GEN, {})).toBe('reg.efdPu')
+  })
+
+  it('two inputs chosen for each other give one connection', () => {
+    const rows = [row('a', 'x', ['b.y']), row('b', 'y', ['a.x'])]
+    const built = buildConnections(rows, {}, [])
+    expect(built).toHaveLength(1)
+    expect(connectedPorts(built)).toEqual(new Set(['a.x', 'b.y']))
+  })
+
+  it('tell where each one comes from', () => {
+    const manual = { id1: 'a', var1: 'x', id2: 'b', var2: 'y' }
+    const built = buildConnections([GEN], {}, [manual])
+    expect(built.map(b => [b.row, b.manual])).toEqual([['gen.efdPu', null], [null, 0]])
+  })
+})
+
+describe('issues', () => {
+  it('are placed on the row or manual line of their connection', () => {
+    const connects = buildConnections([GEN], {}, [{ id1: 'a', var1: 'x', id2: 'b', var2: 'y' }])
+    const issue = (kind: 'connect' | 'initConnect' | null, index: number | null) =>
+      ({ level: 'error' as const, message: 'm', kind, index })
+    const placed = placeIssues([issue('connect', 0), issue('connect', 1), issue('initConnect', null), issue(null, null)], connects, [])
+    expect(placed.map(i => [i.row, i.manual])).toEqual([['gen.efdPu', null], [null, 0], [null, null], [null, null]])
+  })
+})
+
+describe('rows', () => {
+  it('shown at first are those that need a value, are connected or were set', () => {
+    const optional = row('gov', 'p', [], { state: 'optional' })
+    const terminal = row('gen', 'terminal', [], { state: null })
+    terminal.connector = { ...terminal.connector, direction: null }
+    const main = (r: Row, choices = {}, connected = new Set<string>()) => isMainRow(r, choices, connected, false)
+    expect([main(GEN), main(optional), main(terminal)]).toEqual([true, false, false])
+    expect(main(optional, { 'gov.p': null })).toBe(true)
+    expect(main(optional, {}, new Set(['gov.p']))).toBe(true)
+    expect(isMainRow(optional, {}, new Set(), true)).toBe(true)
+  })
+
+  it('that no longer exist are reported, except for models that cannot be read', () => {
+    const choices = { 'gen.efdPu': null, 'gen.gone': 'reg.y', 'broken.x': null }
+    expect(staleChoices([GEN], choices, new Set(['gen']))).toEqual(['gen.gone'])
+  })
+
+  it('offer their candidates by reason', () => {
+    const r = row('gen', 'efdPu')
+    r.candidates = [
+      { unit: 'reg', variable: 'a', reason: 'same_type' },
+      { unit: 'reg', variable: 'b', reason: 'same_name' },
+      { unit: 'reg', variable: 'c', reason: 'shared_signal' },
+    ]
+    expect(candidateGroups(r)).toEqual([
+      { label: 'Same name', ports: ['reg.b'] },
+      { label: 'Other outputs of the same type', ports: ['reg.a'] },
+      { label: 'Inputs sharing the same signal', ports: ['reg.c'] },
+    ])
+  })
+})
+
+describe('units', () => {
+  const draft: Draft = {
+    ...EMPTY_DRAFT,
+    units: [{ id: 'gen', model: 'A.Gen', init: null }, { id: 'reg', model: 'A.Reg', init: null }],
+    choices: { 'gen.efdPu': 'reg.efdPu', 'reg.UsPu': null },
+    init_choices: { 'reg.x': 'gen.y' },
+    manual: [{ id1: 'gen', var1: 'a', id2: 'reg', var2: 'b' }],
+  }
+
+  it('renamed, keep their connections', () => {
+    const renamed = renameUnit(draft, 'reg', 'avr')
+    expect(renamed.units.map(u => u.id)).toEqual(['gen', 'avr'])
+    expect(renamed.choices).toEqual({ 'gen.efdPu': 'avr.efdPu', 'avr.UsPu': null })
+    expect(renamed.init_choices).toEqual({ 'avr.x': 'gen.y' })
+    expect(renamed.manual[0].id2).toBe('avr')
+  })
+
+  it('removed, lose what concerned them', () => {
+    const removed = removeUnit(draft, 'reg')
+    expect(removed.units.map(u => u.id)).toEqual(['gen'])
+    expect([removed.choices, removed.init_choices, removed.manual]).toEqual([{}, {}, []])
+  })
+})
+
+describe('proposed INIT model', () => {
+  it('follows the naming convention or computes start values', () => {
+    expect(proposedInit('A.Gen', [{ name: 'A.Gen_INIT', computed: 0, needed: 3, inputs: 0 }])).toBe('A.Gen_INIT')
+    expect(proposedInit('A.Gen', [{ name: 'A.Other_INIT', computed: 2, needed: 3, inputs: 0 }])).toBe('A.Other_INIT')
+    expect(proposedInit('A.Gen', [{ name: 'A.Other_INIT', computed: 0, needed: 3, inputs: 0 }])).toBeNull()
+    expect(proposedInit('A.Gen', [])).toBeNull()
+  })
+})
+
+describe('tree of models', () => {
+  const models = [
+    { name: 'Dynawo.Machines.Gen', description: 'A generator', file: '' },
+    { name: 'Dynawo.Controls.VR.Reg', description: 'Voltage regulator', file: '' },
+    { name: 'Mine', description: '', file: '' },
+  ]
+
+  it('follows the packages', () => {
+    const tree = modelTree(models, '')
+    expect(tree.map(n => n.label)).toEqual(['Dynawo', 'Mine'])
+    expect(tree[0].children!.map(n => n.label)).toEqual(['Machines', 'Controls'])
+    expect(tree[1].model?.name).toBe('Mine')
+  })
+
+  it('keeps the models having every searched word, in their name or description', () => {
+    const tree = modelTree(models, 'VOLTAGE reg')
+    expect(packageKeys(tree)).toEqual(['package Dynawo', 'package Dynawo.Controls', 'package Dynawo.Controls.VR'])
+    expect(singlePackages(tree)).toEqual(packageKeys(tree))
+    expect(modelTree(models, 'nothing')).toEqual([])
+  })
+
+  it('opens only the packages without alternative', () => {
+    expect(singlePackages(modelTree(models.slice(0, 2), ''))).toEqual(['package Dynawo'])
+  })
+})

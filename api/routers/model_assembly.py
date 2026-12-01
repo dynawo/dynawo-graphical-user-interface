@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from api.dependencies import get_session
 from api.session_store import UserSession
 from backend.added_models import AddModelError, ModelExists, added_names, check_name, library_names
-from backend.connection_suggestions import suggest
+from backend.connection_suggestions import Suggestion, suggest
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
 from backend.model_assembly import (
     Assembly,
@@ -28,6 +28,7 @@ from backend.model_assembly import (
     Issue,
     check,
     expected_inputs,
+    input_state,
     open_inputs,
     propose_ids,
     to_xml,
@@ -81,6 +82,17 @@ class AssemblyBody(UnitsBody):
         return Assembly(self.name, _units(self),
                         [Connection(**c.model_dump()) for c in self.connects],
                         [Connection(**c.model_dump()) for c in self.init_connects])
+
+
+class DraftBody(UnitsBody):
+    """An assembly being made. `choices`: what the user chose to connect an
+    input to, by "unit.variable", null to leave it open; `manual`: the
+    connections added by hand."""
+    name: str
+    choices: dict[str, str | None] = {}
+    init_choices: dict[str, str | None] = {}
+    manual: list[ConnectionBody] = []
+    init_manual: list[ConnectionBody] = []
 
 
 class CompileBody(AssemblyBody):
@@ -227,6 +239,18 @@ def availability(session: UserSession = Depends(get_session)):
     return _toolchain(session).to_dict()
 
 
+@router.get("/draft")
+def get_draft(session: UserSession = Depends(get_session)):
+    """The assembly being made, null without one."""
+    return session.assembly_draft
+
+
+@router.put("/draft")
+def put_draft(body: DraftBody, session: UserSession = Depends(get_session)):
+    session.assembly_draft = body.model_dump()
+    return {"ok": True}
+
+
 @router.get("/models")
 def models(session: UserSession = Depends(get_session)):
     """Dynamic and INIT models of the Modelica folder."""
@@ -298,8 +322,11 @@ def suggestions(body: UnitsBody, session: UserSession = Depends(get_session)):
     units = _units(body)
     models_, inits_, externals = _read_units(inspector, units)
     expected = {unit: expected_inputs(m, externals.get(unit)) for unit, m in models_.items()}
-    return {"connect": [s.to_dict() for s in suggest(models_, expected)],
-            "init_connect": [s.to_dict() for s in suggest(inits_)],
+
+    def state(s: Suggestion) -> str | None:
+        return input_state(s.connector.name, externals.get(s.unit)) if s.connector.direction == "input" else None
+    return {"connect": [{**s.to_dict(), "state": state(s)} for s in suggest(models_, expected)],
+            "init_connect": [{**s.to_dict(), "state": None} for s in suggest(inits_)],
             "unreadable": sorted({u.id for u in units} - models_.keys())}
 
 

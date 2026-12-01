@@ -11,7 +11,7 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter, useLocation, useNavigate, Route, Routes } from 'react-router-dom'
 import { ConfigProvider, Layout, Menu, Button, Modal, Popconfirm, theme, Tooltip, Typography } from 'antd'
-import { ApartmentOutlined, ClearOutlined, ControlOutlined, ClusterOutlined, CloudUploadOutlined, DownloadOutlined, EditOutlined, InfoCircleOutlined, LineChartOutlined, MoonOutlined, PlayCircleOutlined, SettingOutlined, SunOutlined, ThunderboltOutlined, ToolOutlined, WarningOutlined } from '@ant-design/icons'
+import { ApartmentOutlined, ClearOutlined, ControlOutlined, ClusterOutlined, CloudUploadOutlined, DeploymentUnitOutlined, DownloadOutlined, EditOutlined, InfoCircleOutlined, LineChartOutlined, MoonOutlined, PlayCircleOutlined, SettingOutlined, SunOutlined, ThunderboltOutlined, ToolOutlined, WarningOutlined } from '@ant-design/icons'
 import client from './api/client'
 import { setUnsavedChanges, unsavedChanges } from './unsavedChanges'
 
@@ -31,6 +31,7 @@ import Events from './pages/Events'
 import EditParameters from './pages/EditParameters'
 import EditSolverParameters from './pages/EditSolverParameters'
 import LoadFlow from './pages/LoadFlow'
+import ModelAssembly from './pages/ModelAssembly'
 import NetworkView from './pages/NetworkView'
 import RunSimulation from './pages/RunSimulation'
 import SimulationSettings from './pages/SimulationSettings'
@@ -59,6 +60,7 @@ const NAV_ITEMS = [
   { key: '/dynawo-version',         label: 'Dynawo Version',        icon: <SettingOutlined /> },
   { key: '/network-view',           label: 'Network View',          icon: <ApartmentOutlined /> },
   { key: '/load-flow',              label: 'Load Flow / DynaFlow',  icon: <ThunderboltOutlined /> },
+  { key: '/model-assembly',         label: 'Model Assembly',        icon: <DeploymentUnitOutlined /> },
   { key: '/dynamic-association',    label: 'Dynamic Association',   icon: <ClusterOutlined /> },
   { key: '/simulation-settings',    label: 'Simulation Settings',   icon: <ControlOutlined /> },
   { key: '/edit-parameters',        label: 'Edit Parameters',       icon: <EditOutlined /> },
@@ -172,6 +174,7 @@ function AppLayout({ isDark, toggleTheme }: { isDark: boolean; toggleTheme: () =
             <Route path="/dynawo-version" element={<DynawoVersion />} />
             <Route path="/network-view" element={<NetworkView />} />
             <Route path="/load-flow" element={<LoadFlow />} />
+            <Route path="/model-assembly" element={<ModelAssembly />} />
             <Route path="/dynamic-association" element={<DynamicAssociation />} />
             <Route path="/simulation-settings" element={<SimulationSettings />} />
             <Route path="/edit-parameters" element={<EditParameters />} />
