@@ -31,6 +31,17 @@ _MESSAGE = re.compile(
     r"^\d+: \[\w+:(?P<level>\w+):\d+\] \[(?P<file>.*?):\w+:(?P<line>\d+):(?P<column>\d+):\d+:\d+\] "
     r"(?P<text>.*?)(?=^\d+: \[\w+:\w+:\d+\] |\Z)", re.MULTILINE | re.DOTALL)
 
+# What OMC says of a parameter with no value, once told not to stop at it.
+_NO_VALUE = re.compile(r"Parameter (\S+) has neither value nor start value")
+_NO_VALUE_OPTION = "--allowNonStandardModelica=implicitParameterStartAttribute"
+
+# Normal for a model alone: the equation of the variable is in another model.
+_EXTERNAL_DISCRETE = "does not appear on the LHS of a when-statement"
+
+_FLAT_PARAMETER = re.compile(
+    r"^\s*(?:(?:final|protected|public) )*parameter (Real|Integer|Boolean|String|enumeration\([^)]*\)) "
+    r"([^\s(;=]+)", re.MULTILINE)
+
 _STRINGS = re.compile(r'"((?:[^"\\]|\\.)*)"', re.DOTALL)
 
 _PRIMITIVES = {"Real", "Integer", "Boolean", "String"}
@@ -97,6 +108,7 @@ class ModelInfo:
     connectors: tuple[Connector, ...] = ()
     parameters: tuple[Parameter, ...] = ()
     variables: tuple[str, ...] = ()  # the other public variables
+    bases: tuple[str, ...] = ()  # inherited classes, the closest first
 
     def connector(self, name: str) -> Connector | None:
         return next((c for c in self.connectors if c.name == name), None)
@@ -127,6 +139,16 @@ def _components(node: dict, owner: str | None = None):
                 yield from _components(base, base.get("name"))
         elif element.get("$kind") == "component":
             yield element, owner
+
+
+def _bases(node: dict) -> list[str]:
+    """Classes a class inherits, the closest first."""
+    found, level = [], [node]
+    while level:
+        level = [e["baseClass"] for n in level for e in n.get("elements") or []
+                 if e.get("$kind") == "extends" and isinstance(e.get("baseClass"), dict)]
+        found += [n.get("name", "") for n in level]
+    return list(dict.fromkeys(found))
 
 
 def _is_enumeration(node) -> bool:
@@ -233,7 +255,7 @@ def read_instance(name: str, instance: dict, file: str | None = None) -> ModelIn
         variables.append(key)
     file = (instance.get("source") or {}).get("filename") or file
     return ModelInfo(name, instance.get("comment", ""), file, tuple(connectors.values()),
-                     tuple(parameters.values()), tuple(dict.fromkeys(variables)))
+                     tuple(parameters.values()), tuple(dict.fromkeys(variables)), tuple(_bases(instance)))
 
 
 # ── Folder to read ───────────────────────────────────────────────────────────
@@ -324,6 +346,18 @@ class OmcSession:
             self.usable = False
             raise InspectorError("The OpenModelica compiler does not answer") from exc
 
+    def diagnose(self, expression: str) -> tuple[str, str]:
+        """(answer, messages) of a command whose errors are expected."""
+        try:
+            replies = []
+            for text in (expression, "getErrorString()"):
+                self._session._omc_zmq.send_string(text)
+                replies.append(self._session._omc_zmq.recv_string())
+            return replies[0], replies[1]
+        except Exception as exc:
+            self.usable = False
+            raise InspectorError("The OpenModelica compiler does not answer") from exc
+
     def close(self) -> None:
         self.usable = False
         session, self._session = self._session, None
@@ -363,12 +397,14 @@ class ModelicaInspector:
         self._omc = None
         self._classes: dict[str, ClassEntry] = {}
         self._models: dict[str, ModelInfo] = {}
+        self._mandatory: dict[str, dict[str, str]] = {}
         self._problems: tuple[OmcMessage, ...] = ()
 
     def _start(self):
         """A new OMC with the folder loaded: (OMC, classes, problems of the added files)."""
         omc = self._factory(self.toolchain)
         try:
+            omc.send(f'setCommandLineOptions("{_NO_VALUE_OPTION}")')
             omc.send(f"setModelicaPath({_quote(os.path.join(self.toolchain.omc_home, 'lib', 'omlibrary'))})")
             omc.send("loadModel(Modelica)")
             omc.send(f"loadFile({_quote(os.path.join(self.folder.library_dir, 'Dynawo', 'package.mo'))})")
@@ -458,6 +494,39 @@ class ModelicaInspector:
             self._models[name] = read_instance(name, instance, entry.file)
             return self._models[name]
 
+    def mandatory_parameters(self, name: str) -> dict[str, str]:
+        """Parameters with no value of a model, nested ones included, with their type."""
+        with self._lock:
+            self._ready()
+            if name in self._mandatory:
+                return self._mandatory[name]
+            if name not in self._classes:
+                raise InspectorError(f"{name} is not a model of this folder")
+            answer, messages = self._omc.diagnose(f"instantiateModel({name})")
+            flat = _unescape(answer)
+            if not flat.strip().strip('"'):
+                errors = [e for e in re.findall(r"Error: (.*)", messages) if not _NO_VALUE.search(e)]
+                if not errors or any(_EXTERNAL_DISCRETE not in e for e in errors):
+                    raise InspectorError(errors[0].strip(' "') if errors else f"{name} cannot be instantiated")
+            types: dict[str, str] = {}
+            elements: dict[str, list[str]] = {}
+            for type_, variable in _FLAT_PARAMETER.findall(flat):
+                types[variable] = type_
+                if variable.endswith("]"):
+                    elements.setdefault(variable[:variable.rindex("[")], []).append(variable)
+            found: dict[str, str] = {}
+            for parameter in dict.fromkeys(_NO_VALUE.findall(messages)):
+                for variable in elements.get(parameter, [parameter]):
+                    found[variable] = "Integer" if types.get(variable, "").startswith("enum") else \
+                        types.get(variable) or self._declared_type(name, variable)
+            self._mandatory[name] = found
+            return found
+
+    def _declared_type(self, name: str, parameter: str) -> str:
+        """Type of a top-level parameter, Real when not known."""
+        type_ = next((p.type for p in self.model(name).parameters if p.name == parameter), "Real")
+        return type_ if type_ in _PRIMITIVES else "Real"
+
     def reload(self, folder: ModelicaFolder | None = None) -> None:
         """Read the files again; what was loaded is kept when they cannot be."""
         with self._lock:
@@ -480,6 +549,6 @@ class ModelicaInspector:
         """Stop OMC; it starts again at the next reading."""
         with self._lock:
             omc, self._omc = self._omc, None
-            self._classes, self._models, self._problems = {}, {}, ()
+            self._classes, self._models, self._mandatory, self._problems = {}, {}, {}, ()
             if omc is not None:
                 omc.close()

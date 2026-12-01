@@ -42,11 +42,12 @@ def extends(name: str, *elements: dict) -> dict:
 
 
 class FakeOmc:
-    """`models`: {name: (file, elements)}; `broken`: files whose loading fails."""
+    """`models`: {name: (file, elements)}, the file being absolute or not; `broken`: files whose loading fails."""
 
     def __init__(self, models: dict[str, tuple[str, list[dict]]], broken: set[str] = frozenset(),
-                 partial: set[str] = frozenset()) -> None:
+                 partial: set[str] = frozenset(), flat: dict[str, tuple[str, str]] | None = None) -> None:
         self.models, self.broken, self.partial = models, broken, partial
+        self.flat = flat or {}  # answers of instantiateModel, by model
         self.usable, self.closed, self.sent = True, False, []
 
     def send(self, expression: str) -> str:
@@ -72,6 +73,18 @@ class FakeOmc:
                       "isPartial": lambda n: "true" if n in self.partial else "false"}[match.group(1)]
             return "{" + ",".join(answer(n) for n in names) + "}"
         return "true"
+
+    def diagnose(self, expression: str) -> tuple[str, str]:
+        """Flat model: its top-level parameters, those without a value being reported."""
+        self.sent.append(expression)
+        name = re.match(r"instantiateModel\(([\w.]+)\)", expression).group(1)
+        if name in self.flat:
+            return self.flat[name]
+        parameters = [e for e in self.models[name][1] if (e.get("prefixes") or {}).get("variability") == "parameter"]
+        flat = f"class {name}\n" + "".join(f"  parameter {p['type']} {p['name']} = 0;\n" for p in parameters)
+        messages = "".join(f"[f.mo:1:1-1:2:writable] Error: Parameter {p['name']} has neither value nor start value, "
+                           "and is fixed during initialization (fixed=true).\n" for p in parameters if "value" not in p)
+        return json.dumps(flat + "end;"), messages
 
     def close(self) -> None:
         self.usable, self.closed = False, True
