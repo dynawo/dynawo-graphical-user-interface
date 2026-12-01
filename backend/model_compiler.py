@@ -188,17 +188,20 @@ class _Failure(Exception):
 
 
 class Compilation:
-    """One compilation, in a thread of its own. `extra`: the files of the folder that were loaded."""
+    """One compilation, in a thread of its own. `extra`: the files of the folder
+    that were loaded. `on_added`: called with the copies of the user's models and
+    of the library replacing the one of the Dynawo, None without them."""
 
     def __init__(self, tools: Toolchain, assembly: Assembly, folder: ModelicaFolder, extra: tuple[str, ...] = (),
-                 replace: bool = False, on_end: Callable[[], None] | None = None) -> None:
+                 replace: bool = False, on_end: Callable[[], None] | None = None,
+                 on_added: Callable[[str | None, str | None], None] | None = None) -> None:
         self.tools, self.assembly, self.folder, self.extra = tools, assembly, folder, extra
         self.replace = replace
         self.state, self.stage = RUNNING, PREPARING
         self.message: str | None = None
         self.errors: list[OmcMessage] = []
         self.log = ""
-        self._on_end = on_end
+        self._on_end, self._on_added = on_end, on_added
         self._origins: dict[str, str] = {}
         self._started = time.monotonic()
         self._ended: float | None = None
@@ -289,6 +292,12 @@ class Compilation:
                 raise _Stopped
             self.stage = ADDING
         add_model(self.tools.library_dir, name, output, self.replace)
+        if self._on_added:
+            models, replaced = os.path.join(work, "models"), os.path.join(work, "library")
+            try:
+                self._on_added(models if os.path.isdir(models) else None, replaced if os.path.isdir(replaced) else None)
+            except Exception as exc:
+                self.message = f"The model was added, but its sources were not saved: {exc}"
 
     def _follow(self, build: str, name: str) -> None:
         """Stage from the files made so far: the log only comes at the end."""

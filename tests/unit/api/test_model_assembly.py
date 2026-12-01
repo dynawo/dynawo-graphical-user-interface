@@ -16,6 +16,7 @@ import time
 import pytest
 
 from backend.modelica_toolchain import Toolchain
+from backend.saved_models import read_model
 from tests.fake_compiler import make_fake_compiler
 from tests.fake_omc import FakeOmc, small_library
 
@@ -81,7 +82,7 @@ def test_model_and_its_init(client, dynawo):
 def test_draft_is_kept_in_the_session(client):
     assert client.get("/api/model-assembly/draft").json() is None
     draft = {"name": "New", "units": UNITS, "choices": {"gen.efdPu": "reg.efdPu", "reg.UsPu": None},
-             "init_choices": {}, "manual": [CONNECT], "init_manual": []}
+             "init_choices": {}, "manual": [CONNECT], "init_manual": [], "saved": None}
     client.put("/api/model-assembly/draft", json=draft)
     assert client.get("/api/model-assembly/draft").json() == draft
 
@@ -239,9 +240,13 @@ def test_files_of_an_unknown_model(client, dynawo):
 
 # ── Compilation ──────────────────────────────────────────────────────────────
 
+def _save_body(name="New", saved=None, **options) -> dict:
+    draft = {"name": name, "units": UNITS, "saved": saved}
+    return {"name": name, "units": UNITS, "connects": [CONNECT], "draft": draft, **options}
+
+
 def _compile(client, name="New", **options):
-    body = {"name": name, "units": UNITS, "connects": [CONNECT], **options}
-    return client.post("/api/model-assembly/compile", json=body)
+    return client.post("/api/model-assembly/compile", json=_save_body(name, **options))
 
 
 def _state(client) -> dict:
@@ -265,7 +270,7 @@ def test_compiled_model_is_added_then_replaced_after_confirmation(client, dynawo
     assert (dynawo.library.parent / "New.desc.xml").exists()
     assert "omcDynawo" in client.get("/api/model-assembly/compile/log").text
 
-    refused = _compile(client)
+    refused = _compile(client, saved="New")
     assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "exists")
     assert _compile(client, replace=True).status_code == 200
     assert _result(client)["state"] == "succeeded"
@@ -315,3 +320,45 @@ def test_closing_the_session_stops_its_compilation(client, dynawo, session_store
     session_store.delete(dynawo.session_id)
     compilation.join(10)
     assert compilation.state == "cancelled"
+
+
+# ── Saved models ─────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def saved_dir(tmp_path):
+    return tmp_path / "assembled_models"
+
+
+def test_save_then_replace_after_confirmation(client, dynawo, saved_dir):
+    save = lambda **options: client.post("/api/model-assembly/save", json=_save_body(**options))
+    assert save().json() == {"name": "New", "folder": str(saved_dir / "New")}
+    assert (saved_dir / "New" / "New.xml").exists()
+    assert save().json()["detail"]["code"] == "exists"
+    assert save(saved="New").status_code == 200 and save(replace=True).status_code == 200
+
+
+def test_name_that_cannot_be_saved(client, dynawo, saved_dir):
+    assert client.post("/api/model-assembly/save", json=_save_body("../out")).status_code == 422
+    assert not saved_dir.exists()
+
+
+def test_compiling_saves_the_model_and_records_the_dynawo(client, dynawo, saved_dir):
+    make_fake_compiler(dynawo.library.parent.parent)
+    _compile(client)
+    assert _result(client)["message"] is None
+    model = read_model("New")
+    assert [c["dynawo"] for c in model["compiled"]] == [str(dynawo.library.parent.parent)]
+    assert model["draft"]["saved"] == "New"
+
+
+def test_compilation_that_fails_leaves_the_assembly_saved(client, dynawo, saved_dir):
+    make_fake_compiler(dynawo.library.parent.parent, "exit 1")
+    _compile(client)
+    assert _result(client)["state"] == "failed"
+    assert read_model("New")["compiled"] == []
+
+
+def test_compiling_over_another_saved_model_asks_first(client, dynawo, saved_dir):
+    client.post("/api/model-assembly/save", json=_save_body())
+    assert _compile(client).json()["detail"]["code"] == "exists"
+    assert _state(client) is None

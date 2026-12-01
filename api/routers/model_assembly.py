@@ -48,6 +48,7 @@ from backend.model_files import (
 from backend.modelica_inspector import RESERVED_NAMES, InspectorError, ModelicaInspector, ModelInfo, resolve_folder
 from backend.modelica_library import copy_library, init_candidates, is_init, list_models
 from backend.modelica_toolchain import Toolchain, toolchain
+from backend.saved_models import SavedModelError, add_compiled, is_saved, model_folder, save_model
 
 router = APIRouter(tags=["model-assembly"])
 
@@ -95,10 +96,12 @@ class DraftBody(UnitsBody):
     init_choices: dict[str, str | None] = {}
     manual: list[ConnectionBody] = []
     init_manual: list[ConnectionBody] = []
+    saved: str | None = None  # saved model it comes from
 
 
-class CompileBody(AssemblyBody):
-    replace: bool = False  # replace the model of that name added before
+class SaveBody(AssemblyBody):
+    draft: DraftBody  # what the assembly was built from
+    replace: bool = False  # replace the model of that name, saved or added before
 
 
 class FolderBody(BaseModel):
@@ -430,9 +433,29 @@ def xml(body: AssemblyBody, session: UserSession = Depends(get_session)):
     return Response(to_xml(assembly), media_type="application/xml")
 
 
+def _check_saved(body: SaveBody) -> None:
+    """Refuse to replace another saved model without confirmation."""
+    if is_saved(body.name) and body.draft.saved != body.name and not body.replace:
+        raise HTTPException(status_code=409, detail={"message": f"Another model is saved as '{body.name}'",
+                                                     "code": "exists"})
+
+
+@router.post("/save")
+def save(body: SaveBody, session: UserSession = Depends(get_session)):
+    """Save an assembly, errors included: it can be finished later."""
+    assembly = body.assembly()
+    try:
+        folder = model_folder(assembly.name)
+        _check_saved(body)
+        save_model(assembly.name, to_xml(assembly), body.draft.model_dump(), _inspector(session).folder.path)
+    except SavedModelError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"name": assembly.name, "folder": folder}
+
+
 @router.post("/compile")
-def start_compilation(body: CompileBody, session: UserSession = Depends(get_session)):
-    """Compile an assembly with the selected Dynawo and add it to its models."""
+def start_compilation(body: SaveBody, session: UserSession = Depends(get_session)):
+    """Save an assembly, compile it with the selected Dynawo and add it to its models."""
     assembly, inspector = body.assembly(), _inspector(session)
     tools = inspector.toolchain
     if not tools.can_compile:
@@ -440,6 +463,7 @@ def start_compilation(body: CompileBody, session: UserSession = Depends(get_sess
     try:
         inspector.reload()  # compiled as the files are now
         _refuse_errors(inspector, assembly)
+        _check_saved(body)
         check_name(tools.library_dir, assembly.name, body.replace)
         extra = inspector.loaded_files()
     except InspectorError as exc:
@@ -454,8 +478,17 @@ def start_compilation(body: CompileBody, session: UserSession = Depends(get_sess
                                                          "code": "running"})
         if not _compilation_slots.acquire(blocking=False):
             raise HTTPException(status_code=503, detail="Too many compilations are running: try again shortly")
+        try:
+            save_model(assembly.name, to_xml(assembly), body.draft.model_dump(), inspector.folder.path)
+        except SavedModelError as exc:
+            _compilation_slots.release()
+            raise HTTPException(status_code=422, detail=str(exc))
+
+        def keep_sources(models: str | None, library: str | None) -> None:
+            add_compiled(assembly.name, tools.root, os.path.join(tools.library_dir, f"{assembly.name}.so"),
+                         models, library, tools.library_dir)
         session.compilation = Compilation(tools, assembly, inspector.folder, extra, body.replace,
-                                          _compilation_slots.release)
+                                          _compilation_slots.release, keep_sources)
         session.compilation.start()
     return session.compilation.to_dict()
 

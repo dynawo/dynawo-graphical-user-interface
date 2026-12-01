@@ -30,6 +30,8 @@ def isolated_user_config(tmp_path, monkeypatch):
     # Saved rule sets and shared added models of the dynamic association.
     monkeypatch.setattr("backend.association_rule_sets.RULE_SETS_DIR", str(tmp_path / "association_rules"))
     monkeypatch.setattr("backend.association_custom.SHARED_PATH", str(tmp_path / "association_custom_models.json"))
+    # Saved assembled models.
+    monkeypatch.setattr("backend.saved_models.SAVED_DIR", str(tmp_path / "assembled_models"))
 
 
 @pytest.fixture
