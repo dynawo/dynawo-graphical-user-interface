@@ -19,7 +19,7 @@ import ModelAssemblyFiles from './ModelAssemblyFiles'
 import ModelAssemblyParameters from './ModelAssemblyParameters'
 import { FolderBar, ModelBrowser } from './ModelAssemblyModels'
 import {
-  buildConnections, placeIssues, proposedInit, removeUnit, renameUnit, shortName, EMPTY_DRAFT, IDENTIFIER,
+  buildConnections, connectedPorts, placeIssues, proposedInit, removeUnit, renameUnit, shortName, EMPTY_DRAFT, IDENTIFIER,
   type Availability, type Draft, type FolderInfo, type InitCandidate, type Issue, type ModelInfo, type ModelsResponse,
   type PlacedIssue, type Suggestions, type Unit,
 } from './modelAssembly'
@@ -104,6 +104,7 @@ export default function ModelAssembly() {
   const [checked, setChecked] = useState<{ of: string; issues: PlacedIssue[] }>({ of: signature([]), issues: [] })
   // Number of readings of the folder and of its files: what was asked before is asked again.
   const [reading, setReading] = useState(0)
+  const [copying, setCopying] = useState(false)
 
   const latest = useRef(draft)
   const pendingDraft = useRef<Draft | null>(null)
@@ -233,6 +234,10 @@ export default function ModelAssembly() {
     })
   }
 
+  // Null until the proposals are those of the units.
+  const connected = useMemo(() => (current
+    ? connectedPorts(buildConnections(suggested.data.connect, draft.choices, draft.manual)) : null),
+  [current, suggested, draft.choices, draft.manual])
   const modelsByUnit = useMemo(() => Object.fromEntries(
     units.flatMap(u => (infos[u.model] ? [[u.id, infos[u.model]]] : []))), [units, infos])
   const initsByUnit = useMemo(() => Object.fromEntries(
@@ -264,6 +269,7 @@ export default function ModelAssembly() {
         <>
           {library && (
             <FolderBar folder={library} dynawoLibrary={availability.library_dir ?? ''} busy={busy}
+              copying={copying} onCopying={setCopying}
               onCopy={(parent, name) => read(() => client.post(`${API}/copy-library`, { parent, name }))}
               onReload={() => read(() => client.post(`${API}/reload`))}
               onFolder={folder => read(() => client.put(`${API}/folder`, { folder }))} />
@@ -313,7 +319,8 @@ export default function ModelAssembly() {
           </GridRow>
 
           {units.length > 0 && library && (
-            <ModelAssemblyFiles units={units} reading={reading} dynawoLibrary={availability.library_dir ?? ''}
+            <ModelAssemblyFiles units={units} connected={connected} reading={reading}
+              dynawoLibrary={availability.library_dir ?? ''} onCopyLibrary={() => setCopying(true)}
               onWritten={() => setReading(n => n + 1)} />
           )}
           {units.length > 0 && (
