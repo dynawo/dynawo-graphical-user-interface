@@ -11,6 +11,9 @@
 """Models of a Modelica folder offered for an assembly, and the INIT models that suit them."""
 
 import difflib
+import os
+import re
+import shutil
 from dataclasses import dataclass
 
 from backend.modelica_inspector import ClassEntry, InspectorError, ModelicaInspector
@@ -82,3 +85,29 @@ def init_candidates(inspector: ModelicaInspector, name: str) -> list[InitCandida
         ranked.append(((not exact, -match, position), InitCandidate(init, computed, len(needed), inputs)))
     ranked.sort(key=lambda r: r[0])
     return [c for _, c in ranked] + [InitCandidate(n, None, len(needed)) for n in ordered[_READ_CANDIDATES:]]
+
+
+def copy_library(library_dir: str, parent: str, name: str) -> str:
+    """Copy a Dynawo library to a new folder `name` of `parent`; returns that folder."""
+    if not re.fullmatch(r"\w[\w.-]*", name):
+        raise InspectorError(f"'{name}' is not a valid folder name: letters, digits, '_', '-' and '.' only")
+    parent = os.path.abspath(parent)
+    if not os.path.isdir(parent):
+        raise InspectorError(f"{parent} is not a folder")
+    if os.path.commonpath([os.path.realpath(parent), os.path.realpath(library_dir)]) == os.path.realpath(library_dir):
+        raise InspectorError("Choose a folder out of the library to copy")
+    target = os.path.join(parent, name)
+    if os.path.exists(target):
+        raise InspectorError(f"{target} already exists")
+    temporary = f"{target}.tmp"
+    try:
+        os.mkdir(temporary)
+        try:
+            shutil.copytree(os.path.join(library_dir, "Dynawo"), os.path.join(temporary, "Dynawo"))
+            os.rename(temporary, target)
+        except BaseException:
+            shutil.rmtree(temporary, ignore_errors=True)
+            raise
+    except OSError as exc:
+        raise InspectorError(f"The library cannot be copied to {target}: {exc.strerror or exc}") from exc
+    return target

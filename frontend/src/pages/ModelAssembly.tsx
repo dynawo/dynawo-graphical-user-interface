@@ -15,6 +15,8 @@ import { ClearOutlined, DeleteOutlined } from '@ant-design/icons'
 import client from '../api/client'
 import { errorDetail, retryTransient } from '../api/errors'
 import ModelAssemblyConnections from './ModelAssemblyConnections'
+import ModelAssemblyFiles from './ModelAssemblyFiles'
+import ModelAssemblyParameters from './ModelAssemblyParameters'
 import { FolderBar, ModelBrowser } from './ModelAssemblyModels'
 import {
   buildConnections, placeIssues, proposedInit, removeUnit, renameUnit, shortName, EMPTY_DRAFT, IDENTIFIER,
@@ -100,7 +102,7 @@ export default function ModelAssembly() {
   // Proposals, for the units of `of`.
   const [suggested, setSuggested] = useState<{ of: string; data: Suggestions }>({ of: signature([]), data: NO_SUGGESTIONS })
   const [checked, setChecked] = useState<{ of: string; issues: PlacedIssue[] }>({ of: signature([]), issues: [] })
-  // Number of readings of the folder: what was asked before is asked again.
+  // Number of readings of the folder and of its files: what was asked before is asked again.
   const [reading, setReading] = useState(0)
 
   const latest = useRef(draft)
@@ -261,7 +263,9 @@ export default function ModelAssembly() {
       {availability?.can_read && (
         <>
           {library && (
-            <FolderBar folder={library} busy={busy} onReload={() => read(() => client.post(`${API}/reload`))}
+            <FolderBar folder={library} dynawoLibrary={availability.library_dir ?? ''} busy={busy}
+              onCopy={(parent, name) => read(() => client.post(`${API}/copy-library`, { parent, name }))}
+              onReload={() => read(() => client.post(`${API}/reload`))}
               onFolder={folder => read(() => client.put(`${API}/folder`, { folder }))} />
           )}
           <GridRow gutter={16} style={{ marginBottom: 16 }}>
@@ -308,6 +312,10 @@ export default function ModelAssembly() {
             </Col>
           </GridRow>
 
+          {units.length > 0 && library && (
+            <ModelAssemblyFiles units={units} reading={reading} dynawoLibrary={availability.library_dir ?? ''}
+              onWritten={() => setReading(n => n + 1)} />
+          )}
           {units.length > 0 && (
             <Spin spinning={!current && !!library}>
               <ModelAssemblyConnections kind="connect" title="Connections between the models" rows={suggested.data.connect}
@@ -319,6 +327,7 @@ export default function ModelAssembly() {
                 onManual={init_manual => update(d => ({ ...d, init_manual }))} />
             </Spin>
           )}
+          {units.length > 0 && library && <ModelAssemblyParameters units={units} reading={reading} />}
         </>
       )}
     </div>

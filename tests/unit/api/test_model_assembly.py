@@ -140,6 +140,22 @@ def test_another_folder_is_read(client, dynawo, tmp_path):
     assert client.put("/api/model-assembly/folder", json={"folder": "/nowhere"}).status_code == 422
 
 
+def test_copy_of_the_library_is_read(client, dynawo, tmp_path):
+    body = {"parent": str(tmp_path), "name": "my_library"}
+    answer = client.post("/api/model-assembly/copy-library", json=body).json()
+    assert (answer["folder"], answer["default"]) == (str(tmp_path / "my_library"), False)
+    assert (tmp_path / "my_library" / "Dynawo" / "package.mo").exists()
+    assert client.post("/api/model-assembly/copy-library", json=body).status_code == 422
+
+
+def test_parameters_to_give(client, dynawo):
+    units = [*UNITS, {"id": "ghost", "model": "Dynawo.Ghost"}]
+    answer = client.post("/api/model-assembly/parameters", json={"units": units}).json()["units"]
+    assert {u["unit"]: [p["name"] for p in u["parameters"]] for u in answer} == {
+        "gen": ["gen_SNom"], "reg": ["reg_Gain"], "ghost": []}
+    assert answer[2]["error"]
+
+
 def test_reload_starts_a_new_omc(client, dynawo):
     client.get("/api/model-assembly/models")
     assert client.post("/api/model-assembly/reload").status_code == 200

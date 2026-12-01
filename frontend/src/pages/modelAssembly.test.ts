@@ -10,9 +10,9 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  buildConnections, candidateGroups, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  buildConnections, candidateGroups, filesToFix, isInside, needOf, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
   removeUnit, renameUnit, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
-  type Connector, type Draft, type Row,
+  type Connector, type Draft, type EditedVariable, type FileStates, type Row,
 } from './modelAssembly'
 
 const input = (name: string): Connector => ({ name, type: 'Real', direction: 'input', dims: [], description: '' })
@@ -161,5 +161,43 @@ describe('tree of models', () => {
 
   it('opens only the packages without alternative', () => {
     expect(singlePackages(modelTree(models.slice(0, 2), ''))).toEqual(['package Dynawo'])
+  })
+})
+
+describe('files of the models', () => {
+  const edited = (extra: Partial<EditedVariable> = {}): EditedVariable =>
+    ({ id: 'x', type: 'continuous', optional: false, default: null, size: null, source: 'file', declared: true, ...extra })
+
+  it('count those to look at', () => {
+    const states = (extvar: FileStates['extvar'], mandatory: FileStates['mandatory'], error: string | null = null) =>
+      ({ name: 'A', extvar, mandatory, error })
+    expect(filesToFix([states('ok', 'not_needed'), states(null, 'ok')])).toBe(0)
+    expect(filesToFix([states('missing', 'different'), states(null, null, 'cannot be read')])).toBe(3)
+  })
+
+  it('an external variable is to connect, optional, or has a default value', () => {
+    expect([edited(), edited({ optional: true }), edited({ default: '0', optional: true })].map(needOf))
+      .toEqual(['connect', 'optional', 'default'])
+    expect(withNeed(edited(), 'default').default).toBe('0')
+    expect(withNeed(edited({ type: 'discrete' }), 'default').default).toBe('false')
+    expect(withNeed(edited({ default: '3' }), 'default').default).toBe('3')
+    expect(withNeed(edited({ default: '3' }), 'optional')).toMatchObject({ optional: true, default: null })
+  })
+
+  it('refuse a default value that is not one, and an array without size', () => {
+    expect(variableProblem(edited({ default: '-1.5e3' }))).toBeNull()
+    expect(variableProblem(edited({ default: 'high' }))).not.toBeNull()
+    expect(variableProblem(edited({ type: 'continuousArray' }))).not.toBeNull()
+    expect(variableProblem(edited({ type: 'continuousArray', size: 2 }))).toBeNull()
+  })
+
+  it('hold the variables kept', () => {
+    expect(variablesToWrite([edited(), edited({ id: 'y', declared: false })]))
+      .toEqual([{ id: 'x', type: 'continuous', optional: false, default: null, size: null }])
+  })
+
+  it('are in a folder or not', () => {
+    expect([isInside('/d/ddb', '/d/ddb'), isInside('/d/ddb/Dynawo', '/d/ddb'), isInside('/d/ddb2', '/d/ddb'), isInside('/d', '')])
+      .toEqual([true, true, false, false])
   })
 })

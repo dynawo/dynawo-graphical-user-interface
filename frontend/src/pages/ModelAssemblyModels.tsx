@@ -10,22 +10,27 @@
 
 import { useMemo, useState } from 'react'
 import { Alert, Button, Card, Empty, Input, Modal, Space, Spin, Tooltip, Tree, Typography, theme } from 'antd'
-import { FolderOpenOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons'
+import { CopyOutlined, FolderOpenOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons'
 import DirectoryPicker from './DirectoryPicker'
-import { modelTree, packageKeys, singlePackages, type FolderInfo, type ModelEntry, type TreeNode } from './modelAssembly'
+import { isInside, modelTree, packageKeys, singlePackages, type FolderInfo, type ModelEntry, type TreeNode } from './modelAssembly'
 
 const { Text } = Typography
 
 interface FolderBarProps {
   folder: FolderInfo
+  dynawoLibrary: string
   busy: boolean
   onFolder: (path: string) => void  // empty: the library of the Dynawo
+  onCopy: (parent: string, name: string) => void
   onReload: () => void
 }
 
 /** The folder the models are read from. */
-export function FolderBar({ folder, busy, onFolder, onReload }: FolderBarProps) {
+export function FolderBar({ folder, dynawoLibrary, busy, onFolder, onCopy, onReload }: FolderBarProps) {
   const [picking, setPicking] = useState(false)
+  const [copying, setCopying] = useState(false)
+  const [copyName, setCopyName] = useState('dynawo_library')
+  const inDynawo = isInside(folder.folder, dynawoLibrary)
   return (
     <Card size="small" style={{ marginBottom: 16 }}>
       <Space orientation="vertical" style={{ width: '100%' }}>
@@ -43,6 +48,20 @@ export function FolderBar({ folder, busy, onFolder, onReload }: FolderBarProps) 
         </Space>
         {!folder.default && folder.library_dir !== folder.folder && (
           <Text type="secondary" style={{ fontSize: 12 }}>Its models are added to the library in {folder.library_dir}</Text>
+        )}
+        {inDynawo && (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Changes made in this folder are lost if this Dynawo is installed again, and every later assembly uses them.{' '}
+            <Button size="small" type="link" icon={<CopyOutlined />} style={{ padding: 0, height: 'auto', fontSize: 12 }}
+              disabled={busy} onClick={() => setCopying(true)}>
+              Make a copy to work on…
+            </Button>
+          </Text>
+        )}
+        {isInside(folder.folder, folder.library_dir) && (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Changing a model of the library does not change the models already compiled in this Dynawo.
+          </Text>
         )}
         {folder.problems.length > 0 && (
           <Alert type="warning" showIcon description={<>
@@ -64,6 +83,20 @@ export function FolderBar({ folder, busy, onFolder, onReload }: FolderBarProps) 
           <DirectoryPicker initialPath={folder.folder} onCancel={() => setPicking(false)}
             onSelect={path => { setPicking(false); onFolder(path) }} />
         </div>
+      </Modal>
+      <Modal title="Copy of the library" open={copying} footer={null} width={640} destroyOnHidden onCancel={() => setCopying(false)}>
+        <Space orientation="vertical" style={{ width: '100%' }}>
+          <Text type="secondary">
+            The Modelica library is copied to a new folder, which is then read in place of the one of the Dynawo. Choose
+            where to make it.
+          </Text>
+          <Space>
+            <Text>Name of the new folder</Text>
+            <Input size="small" style={{ width: 260 }} value={copyName} onChange={e => setCopyName(e.target.value)} />
+          </Space>
+          <DirectoryPicker onCancel={() => setCopying(false)}
+            onSelect={parent => { setCopying(false); onCopy(parent, copyName) }} />
+        </Space>
       </Modal>
     </Card>
   )
