@@ -9,3 +9,4 @@ python-jose[cryptography]
 pydantic-settings
 lxml
 h5py
+OMPython~=4.1

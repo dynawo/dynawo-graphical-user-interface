@@ -1,0 +1,79 @@
+#
+# Copyright (c) 2026, RTE (http://www.rte-france.com)
+# See AUTHORS.txt
+# All rights reserved.
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, you can obtain one at http://mozilla.org/MPL/2.0/.
+# SPDX-License-Identifier: MPL-2.0
+#
+
+"""Models of a Modelica folder offered for an assembly, and the INIT models that suit them."""
+
+import difflib
+from dataclasses import dataclass
+
+from backend.modelica_inspector import ClassEntry, InspectorError, ModelicaInspector
+
+# Packages of the library that hold no model to assemble.
+_HIDDEN_PACKAGES = {"Examples", "UsersGuide", "AdditionalIcons", "Connectors"}
+
+# INIT models read to rank them by what they compute.
+_READ_CANDIDATES = 40
+
+
+def is_init(name: str) -> bool:
+    return any(part.endswith("_INIT") for part in name.split("."))
+
+
+def is_usable(entry: ClassEntry) -> bool:
+    parts = entry.name.split(".")
+    return not entry.partial and not _HIDDEN_PACKAGES.intersection(parts[:-1])
+
+
+def list_models(inspector: ModelicaInspector) -> tuple[list[ClassEntry], list[ClassEntry]]:
+    """(dynamic models, INIT models) of the folder."""
+    usable = [e for e in inspector.classes().values() if is_usable(e)]
+    return [e for e in usable if not is_init(e.name)], [e for e in usable if is_init(e.name)]
+
+
+@dataclass(frozen=True)
+class InitCandidate:
+    name: str
+    computed: int | None  # parameters of the model it computes; None when not read
+    needed: int
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "computed": self.computed, "needed": self.needed}
+
+
+def _closeness(model: str, init: str) -> tuple:
+    """Sort key: the convention, then the package, then the name."""
+    package, short = model.rpartition(".")[::2]
+    init_package, init_short = init.rpartition(".")[::2]
+    common = 0
+    for a, b in zip(package.split("."), init_package.split(".")):
+        if a != b:
+            break
+        common += 1
+    ratio = difflib.SequenceMatcher(None, short.lower(), init_short.removesuffix("_INIT").lower()).ratio()
+    return init != f"{model}_INIT", init_package != package, -common, -ratio, init
+
+
+def init_candidates(inspector: ModelicaInspector, name: str) -> list[InitCandidate]:
+    """INIT models for a model, the most likely first."""
+    model = inspector.model(name)
+    needed = {p.name for p in model.parameters if not p.has_value}
+    ordered = sorted((e.name for e in list_models(inspector)[1]), key=lambda n: _closeness(name, n))
+    ranked: list[tuple[tuple, InitCandidate]] = []
+    for position, init in enumerate(ordered[:_READ_CANDIDATES]):
+        try:
+            variables = set(inspector.model(init).variables)
+        except InspectorError:
+            continue
+        computed = len(needed & variables)
+        match = computed / max(1, len(needed | variables))
+        exact = init == f"{name}_INIT"
+        ranked.append(((not exact, -match, position), InitCandidate(init, computed, len(needed))))
+    ranked.sort(key=lambda r: r[0])
+    return [c for _, c in ranked] + [InitCandidate(n, None, len(needed)) for n in ordered[_READ_CANDIDATES:]]

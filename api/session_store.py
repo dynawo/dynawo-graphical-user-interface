@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from backend.jobs_schema import JobsSchema, schema_for_executable
+from backend.modelica_inspector import ModelicaInspector
 from backend.models import ChangeLogEntry, CrvChangeLogEntry, RunRecord, StagedEvent
 from backend.session_manager import SessionDir, SessionManager
 from backend.user_config import get_default_executable
@@ -105,6 +106,9 @@ class UserSession:
     solver_change_log: list[ChangeLogEntry] = field(default_factory=list)
     crv_change_log: list[CrvChangeLogEntry] = field(default_factory=list)
 
+    # Model Assembling page: reader of the Modelica models, None until used.
+    modelica_inspector: ModelicaInspector | None = None
+
     last_active: float = field(default_factory=time.time)
 
     def __post_init__(self) -> None:
@@ -115,6 +119,16 @@ class UserSession:
         # Skipped during __init__: __post_init__ does the first load.
         if name == "dynawo_executable" and "jobs_schema_error" in self.__dict__:
             self._load_jobs_schema()
+            self.close_modelica()
+
+    def close_modelica(self) -> None:
+        inspector, self.modelica_inspector = self.modelica_inspector, None
+        if inspector is not None:
+            inspector.close()
+
+    def cleanup(self) -> None:
+        self.close_modelica()
+        self.session_dir.cleanup()
 
     def _load_jobs_schema(self) -> None:
         self.jobs_schema, self.jobs_schema_error = schema_for_executable(self.dynawo_executable)
@@ -152,7 +166,7 @@ class SessionStore:
         with self._lock:
             session = self._sessions.pop(session_id, None)
         if session:
-            session.session_dir.cleanup()
+            session.cleanup()
 
     def evict_expired(self) -> int:
         now = time.time()
@@ -161,8 +175,16 @@ class SessionStore:
             for s in expired:
                 del self._sessions[s.session_id]
         for s in expired:
-            s.session_dir.cleanup()
+            s.cleanup()
         return len(expired)
+
+    def stop_idle_modelica(self, seconds: float) -> None:
+        """Stop the OpenModelica processes unused for that long; a negative number stops all."""
+        with self._lock:
+            inspectors = [s.modelica_inspector for s in self._sessions.values()]
+        for inspector in inspectors:
+            if inspector is not None and inspector.idle(seconds):
+                inspector.close()
 
     @property
     def active_count(self) -> int:
