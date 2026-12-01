@@ -147,20 +147,28 @@ def _type(connector: Connector) -> str:
 
 
 def check(assembly: Assembly, models: dict[str, ModelInfo], inits: dict[str, ModelInfo],
-          existing: frozenset[str] = frozenset()) -> list[Issue]:
+          existing: frozenset[str] = frozenset(), added: frozenset[str] = frozenset(),
+          packages: frozenset[str] = frozenset()) -> list[Issue]:
     """Issues of an assembly. `models`, `inits`: by unit id, those that can be
-    read. `existing`: names of the libraries the Dynawo already has."""
+    read. `existing`: names of the libraries the Dynawo already has, `added`:
+    those added by the GUI. `packages`: top-level names of the Modelica folder."""
     issues: list[Issue] = []
     if not is_identifier(assembly.name):
         issues.append(Issue("error", f"'{assembly.name}' is not a valid name: letters, digits and _ only"))
+    elif taken := {assembly.name, f"{assembly.name}_INIT"} & packages:
+        issues.append(Issue("error", f"'{min(taken)}' is the name of a model or package of the Modelica folder"))
+    elif assembly.name in added:
+        issues.append(Issue("warning", f"'{assembly.name}' was already added to this Dynawo: compiling replaces it"))
     elif assembly.name in existing:
-        issues.append(Issue("warning", f"This Dynawo already has a model named '{assembly.name}'"))
+        issues.append(Issue("error", f"This Dynawo already has a model named '{assembly.name}'"))
     if not assembly.units:
         issues.append(Issue("error", "The assembly has no model"))
     seen: set[str] = set()
     for unit in assembly.units:
         if not is_identifier(unit.id):
             issues.append(Issue("error", f"'{unit.id}' is not a valid id: letters, digits and _ only"))
+        if unit.id in packages:
+            issues.append(Issue("error", f"The id '{unit.id}' is the name of a model or package of the Modelica folder"))
         if unit.id in seen:
             issues.append(Issue("error", f"Two models have the id '{unit.id}'"))
         seen.add(unit.id)

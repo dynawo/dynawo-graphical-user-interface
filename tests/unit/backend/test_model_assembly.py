@@ -90,9 +90,16 @@ def test_empty_assembly(models, inits):
     assert _errors(Assembly("Empty"), models, inits) == ["The assembly has no model"]
 
 
-def test_name_already_in_the_dynawo_is_a_warning(assembly, models, inits):
-    issues = check(assembly, models, inits, frozenset({"MyGenerator"}))
-    assert [i.level for i in issues] == ["warning"]
+@pytest.mark.parametrize("added,level", [(frozenset(), "error"), (frozenset({"MyGenerator"}), "warning")])
+def test_name_already_in_the_dynawo_is_an_error_unless_added_by_the_gui(assembly, models, inits, added, level):
+    issues = check(assembly, models, inits, frozenset({"MyGenerator"}), added)
+    assert [i.level for i in issues] == [level]
+
+
+@pytest.mark.parametrize("name", ["MyGenerator", "MyGenerator_INIT", "gen"])
+def test_names_of_the_modelica_folder_are_refused(assembly, models, inits, name):
+    issues = check(assembly, models, inits, packages=frozenset({"Dynawo", name}))
+    assert [i.level for i in issues] == ["error"] and f"'{name}' is the name of a model or package" in issues[0].message
 
 
 def test_unreadable_models(assembly, inits):

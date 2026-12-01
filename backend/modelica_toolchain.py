@@ -94,6 +94,8 @@ def toolchain(exe: str) -> Toolchain:
         read.append("This Dynawo does not include its Modelica library (ddb/Dynawo)")
 
     compile_: list[str] = []
+    if re.search(r"\s", root):
+        compile_.append("Dynawo does not compile models when the path of its folder has a space")
     for relative in (("bin", "launcher"), ("sbin", "generate-preassembled"), ("sbin", "dumpModel")):
         if not os.path.exists(os.path.join(root, *relative)):
             compile_.append(f"This Dynawo does not include {'/'.join(relative)}")

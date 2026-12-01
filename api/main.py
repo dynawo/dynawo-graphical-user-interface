@@ -65,6 +65,7 @@ app.include_router(solver.router,           prefix="/api/solver")
 @app.on_event("shutdown")
 def _shutdown_pypowsybl_pool():
     store.stop_idle_modelica(-1)
+    store.cancel_compilations()
     # wait=True: blocks until worker processes have actually exited, not just
     # been signalled to. Needed for two things to complete before this
     # process itself exits: (1) closing the semaphores their internal work
