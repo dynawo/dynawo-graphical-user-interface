@@ -212,6 +212,32 @@ def open_inputs(assembly: Assembly, models: dict[str, ModelInfo],
             for c in models[unit.id].connectors if c.direction == "input"]
 
 
+# ── Reopening ────────────────────────────────────────────────────────────────
+
+def port(unit: str, variable: str) -> str:
+    return f"{unit}.{variable}"
+
+
+def choices_for(connections: list[Connection], suggestions: list) -> tuple[dict[str, str | None], list[Connection]]:
+    """(choices, connections added by hand) giving these connections, whatever is
+    proposed. A choice is what an input is connected to, null to leave it open."""
+    left = list(connections)
+    choices: dict[str, str | None] = {}
+    for s in suggestions:
+        key = (s.unit, s.connector.name)
+        candidates = {(c.unit, c.variable) for c in s.candidates}
+        found = next(((c, other) for c in left for this, other in (c.ends(), c.ends()[::-1])
+                      if this == key and other in candidates), None)
+        chosen = None
+        if found:
+            left.remove(found[0])
+            chosen = port(*found[1])
+        proposed = port(s.proposed.unit, s.proposed.variable) if s.proposed else None
+        if chosen != proposed:
+            choices[port(*key)] = chosen
+    return choices, left
+
+
 # ── XML ──────────────────────────────────────────────────────────────────────
 
 def to_xml(assembly: Assembly) -> bytes:
@@ -229,3 +255,21 @@ def to_xml(assembly: Assembly) -> bytes:
         for c in connections:
             etree.SubElement(model, tag(name), id1=c.id1, var1=c.var1, id2=c.id2, var2=c.var2)
     return etree.tostring(root, pretty_print=True, xml_declaration=True, encoding="UTF-8")
+
+
+def from_xml(content: bytes) -> Assembly:
+    """The first assembly of an XML; raises ValueError when there is none."""
+    try:
+        root = etree.fromstring(content, etree.XMLParser(resolve_entities=False, no_network=True))
+    except etree.XMLSyntaxError as exc:
+        raise ValueError(f"not an XML file: {exc}") from None
+    model = next(root.iter(f"{{{DYN_NS}}}modelicaModel"), None)
+    if model is None:
+        raise ValueError("no modelicaModel")
+
+    def connections(name: str) -> list[Connection]:
+        return [Connection(*(c.get(a, "") for a in ("id1", "var1", "id2", "var2")))
+                for c in model.iter(f"{{{DYN_NS}}}{name}")]
+    units = [Unit(u.get("id", ""), u.get("name", ""), u.get("initName"))
+             for u in model.iter(f"{{{DYN_NS}}}unitDynamicModel")]
+    return Assembly(model.get("id", ""), units, connections("connect"), connections("initConnect"))

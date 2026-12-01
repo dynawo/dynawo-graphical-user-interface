@@ -377,3 +377,81 @@ def test_compiling_over_another_saved_model_asks_first(client, dynawo, saved_dir
     client.post("/api/model-assembly/save", json=_save_body())
     assert _compile(client).json()["detail"]["code"] == "exists"
     assert _state(client) is None
+
+
+def _saved(client) -> dict:
+    return {m["name"]: m["state"] for m in client.get("/api/model-assembly/saved").json()["models"]}
+
+
+def test_list_of_saved_models(client, dynawo, saved_dir):
+    assert _saved(client) == {}
+    make_fake_compiler(dynawo.library.parent.parent)
+    client.post("/api/model-assembly/save", json=_save_body("Draft"))
+    _compile(client)
+    _result(client)
+    assert _saved(client) == {"Draft": "never", "New": "compiled"}
+
+
+def test_saved_model_is_opened_as_it_was_saved(client, dynawo, saved_dir):
+    """The connection proposed for reg.UsPu was not saved: it stays open."""
+    client.post("/api/model-assembly/save", json=_save_body())
+    answer = client.post("/api/model-assembly/saved/New/open").json()
+    draft = answer["draft"]
+    assert (draft["name"], draft["saved"], answer["default"], answer["note"]) == ("New", "New", True, None)
+    assert draft["choices"]["reg.UsPu"] is None and "gen.efdPu" not in draft["choices"]
+    assert client.get("/api/model-assembly/draft").json() == draft
+
+
+def test_open_reads_the_folder_of_the_model(client, dynawo, saved_dir, tmp_path):
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "Mine.mo").write_text("model Mine end Mine;")
+    client.put("/api/model-assembly/folder", json={"folder": str(own)})
+    client.post("/api/model-assembly/save", json=_save_body())
+    client.put("/api/model-assembly/folder", json={})
+    assert client.post("/api/model-assembly/saved/New/open").json()["folder"] == str(own)
+
+    (own / "Mine.mo").unlink()
+    own.rmdir()
+    answer = client.post("/api/model-assembly/saved/New/open").json()
+    assert answer["default"] is True and "no longer exists" in answer["note"]
+
+    kept = saved_dir / "New" / "sources"
+    kept.mkdir()
+    (kept / "Mine.mo").write_text("model Mine end Mine;")
+    assert client.post("/api/model-assembly/saved/New/open").json()["folder"] == str(kept)
+
+
+def test_open_with_a_model_that_cannot_be_read_keeps_the_choices(client, dynawo, saved_dir):
+    body = _save_body()
+    body["units"] = body["draft"]["units"] = [*UNITS, {"id": "ghost", "model": "Dynawo.Ghost"}]
+    body["draft"]["choices"] = {"ghost.x": "gen.UPu"}
+    client.post("/api/model-assembly/save", json=body)
+    assert client.post("/api/model-assembly/saved/New/open").json()["draft"]["choices"] == {"ghost.x": "gen.UPu"}
+
+
+def test_saved_model_that_cannot_be_opened(client, dynawo, saved_dir):
+    assert client.post("/api/model-assembly/saved/Nope/open").status_code == 404
+    client.post("/api/model-assembly/save", json=_save_body())
+    (saved_dir / "New" / "New.xml").write_text("not xml")
+    assert client.post("/api/model-assembly/saved/New/open").status_code == 422
+
+
+def test_delete_a_saved_model(client, dynawo, saved_dir):
+    make_fake_compiler(dynawo.library.parent.parent)
+    for from_dynawo in (False, True):
+        _compile(client, replace=True)
+        _result(client)
+        client.post("/api/model-assembly/saved/New/open")
+        answer = client.delete("/api/model-assembly/saved/New", params={"from_dynawo": from_dynawo})
+        assert answer.json() == {"models": []} and (dynawo.library.parent / "New.so").exists() is not from_dynawo
+        assert client.get("/api/model-assembly/draft").json()["saved"] is None
+    assert client.delete("/api/model-assembly/saved/New").status_code == 404
+
+
+def test_model_being_compiled_is_not_deleted(client, dynawo, saved_dir):
+    make_fake_compiler(dynawo.library.parent.parent, "exec sleep 60")
+    _compile(client)
+    assert client.delete("/api/model-assembly/saved/New").status_code == 409
+    client.post("/api/model-assembly/compile/cancel")
+    assert client.delete("/api/model-assembly/saved/New").status_code == 200

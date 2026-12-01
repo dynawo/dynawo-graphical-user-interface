@@ -15,7 +15,7 @@ import os
 
 import pytest
 
-from backend.added_models import AddModelError, ModelExists, add_model, added_names, check_name, library_names
+from backend.added_models import AddModelError, ModelExists, add_model, added_names, check_name, library_names, remove_model
 
 
 @pytest.fixture
@@ -123,3 +123,20 @@ def test_read_only_ddb(ddb, monkeypatch):
 
 def test_folder_that_does_not_exist(tmp_path):
     assert library_names(str(tmp_path / "none")) == frozenset() == added_names(str(tmp_path / "none"))
+
+
+def test_only_an_added_model_is_removed(ddb, compiled):
+    add_model(str(ddb), "New", compiled("New"), replace=False)
+    with pytest.raises(AddModelError):
+        remove_model(str(ddb), "Shipped")
+    remove_model(str(ddb), "New")
+    assert _files(ddb, "New") == [] and added_names(str(ddb)) == frozenset()
+    assert library_names(str(ddb)) == {"Shipped"}
+
+
+def test_library_changed_since_it_was_added_is_not_removed(ddb, compiled):
+    add_model(str(ddb), "New", compiled("New"), replace=False)
+    (ddb / "New.so").write_text("put there by someone else")
+    with pytest.raises(AddModelError, match="not added here"):
+        remove_model(str(ddb), "New")
+    assert (ddb / "New.so").exists()

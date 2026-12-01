@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from api.dependencies import get_session
 from api.routers.dynamic_association import powsybl_interfaces
 from api.session_store import UserSession
-from backend.added_models import AddModelError, ModelExists, added_names, check_name, library_names
+from backend.added_models import AddModelError, ModelExists, added_names, check_name, library_names, remove_model
 from backend.assembly_parameters import parameters_to_give
 from backend.connection_suggestions import Suggestion, suggest
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
@@ -30,7 +30,9 @@ from backend.model_assembly import (
     Unit,
     Issue,
     check,
+    choices_for,
     expected_inputs,
+    from_xml,
     input_state,
     open_inputs,
     propose_ids,
@@ -50,7 +52,18 @@ from backend.modelica_inspector import RESERVED_NAMES, InspectorError, ModelicaI
 from backend.modelica_library import copy_library, init_candidates, is_init, list_models
 from backend.modelica_toolchain import Toolchain, toolchain
 from backend.powsybl_usability import propose_id, usability
-from backend.saved_models import SavedModelError, add_compiled, is_saved, model_folder, save_model
+from backend.saved_models import (
+    SavedModelError,
+    add_compiled,
+    delete_model,
+    is_saved,
+    list_models as list_saved,
+    model_folder,
+    read_model,
+    read_xml,
+    save_model,
+    sources_folder,
+)
 
 router = APIRouter(tags=["model-assembly"])
 
@@ -353,18 +366,24 @@ def ids(body: IdsBody, session: UserSession = Depends(get_session)):
     return {"ids": propose_ids(body.models, set(body.taken) | packages, preferred)}
 
 
+def _suggest(models_, inits_, externals) -> tuple[list[Suggestion], list[Suggestion]]:
+    """Suggestions between the models, and between their INIT models."""
+    expected = {unit: expected_inputs(m, externals.get(unit)) for unit, m in models_.items()}
+    return suggest(models_, expected), suggest(inits_)
+
+
 @router.post("/suggestions")
 def suggestions(body: UnitsBody, session: UserSession = Depends(get_session)):
     """What the inputs of the units, and of their INIT models, can be connected to."""
     inspector = _inspector(session)
     units = _units(body)
     models_, inits_, externals = _read_units(inspector, units)
-    expected = {unit: expected_inputs(m, externals.get(unit)) for unit, m in models_.items()}
+    connect, init_connect = _suggest(models_, inits_, externals)
 
     def state(s: Suggestion) -> str | None:
         return input_state(s.connector.name, externals.get(s.unit)) if s.connector.direction == "input" else None
-    return {"connect": [{**s.to_dict(), "state": state(s)} for s in suggest(models_, expected)],
-            "init_connect": [{**s.to_dict(), "state": None} for s in suggest(inits_)],
+    return {"connect": [{**s.to_dict(), "state": state(s)} for s in connect],
+            "init_connect": [{**s.to_dict(), "state": None} for s in init_connect],
             "unreadable": sorted({u.id for u in units} - models_.keys())}
 
 
@@ -448,6 +467,12 @@ def _check_saved(body: SaveBody) -> None:
                                                      "code": "exists"})
 
 
+def _save(inspector: ModelicaInspector, assembly: Assembly, body: SaveBody) -> None:
+    folder = inspector.folder
+    default = folder.library_dir == inspector.toolchain.library_dir and not folder.extra
+    save_model(assembly.name, to_xml(assembly), body.draft.model_dump(), folder.path, default)
+
+
 @router.post("/save")
 def save(body: SaveBody, session: UserSession = Depends(get_session)):
     """Save an assembly, errors included: it can be finished later."""
@@ -455,7 +480,7 @@ def save(body: SaveBody, session: UserSession = Depends(get_session)):
     try:
         folder = model_folder(assembly.name)
         _check_saved(body)
-        save_model(assembly.name, to_xml(assembly), body.draft.model_dump(), _inspector(session).folder.path)
+        _save(_inspector(session), assembly, body)
     except SavedModelError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return {"name": assembly.name, "folder": folder}
@@ -487,7 +512,7 @@ def start_compilation(body: SaveBody, session: UserSession = Depends(get_session
         if not _compilation_slots.acquire(blocking=False):
             raise HTTPException(status_code=503, detail="Too many compilations are running: try again shortly")
         try:
-            save_model(assembly.name, to_xml(assembly), body.draft.model_dump(), inspector.folder.path)
+            _save(inspector, assembly, body)
         except SavedModelError as exc:
             _compilation_slots.release()
             raise HTTPException(status_code=422, detail=str(exc))
@@ -519,3 +544,79 @@ def cancel_compilation(session: UserSession = Depends(get_session)):
         session.compilation.cancel()
         session.compilation.join(10)
     return compilation_state(session)
+
+
+# ── Saved models ─────────────────────────────────────────────────────────────
+
+@router.get("/saved")
+def saved_models(session: UserSession = Depends(get_session)):
+    """Saved models, with their state for the selected Dynawo."""
+    tools = _toolchain(session) if session.dynawo_executable else None
+    models_ = list_saved(tools.root, tools.library_dir) if tools else list_saved(None, None)
+    return {"models": [m.to_dict() for m in models_]}
+
+
+def _reopened(inspector: ModelicaInspector, assembly: Assembly, draft: dict) -> dict:
+    """The draft giving the connections of a saved assembly, whatever is proposed now."""
+    models_, inits_, externals = _read_units(inspector, assembly.units)
+    if any(u.id not in models_ or (u.init and u.id not in inits_) for u in assembly.units):
+        return draft  # some connections cannot be told: as the user left them
+    connect, init_connect = _suggest(models_, inits_, externals)
+    choices, manual = choices_for(assembly.connects, connect)
+    init_choices, init_manual = choices_for(assembly.init_connects, init_connect)
+    as_dict = lambda connections: [{"id1": c.id1, "var1": c.var1, "id2": c.id2, "var2": c.var2} for c in connections]
+    return {"name": assembly.name, "units": [{"id": u.id, "model": u.model, "init": u.init} for u in assembly.units],
+            "choices": choices, "init_choices": init_choices, "manual": as_dict(manual),
+            "init_manual": as_dict(init_manual), "saved": draft.get("saved")}
+
+
+@router.post("/saved/{name}/open")
+def open_saved(name: str, session: UserSession = Depends(get_session)):
+    """Read the Modelica folder of a saved model, and give its draft."""
+    content = read_model(name)
+    if content is None:
+        raise HTTPException(status_code=404, detail=f"'{name}' is not saved")
+    inspector = _inspector(session)
+    default = inspector.toolchain.library_dir
+    folder, note = content.get("folder", ""), None
+    if content.get("default_folder", os.path.basename(folder) == "ddb"):
+        folder = default
+    elif not os.path.isdir(folder):
+        sources = sources_folder(name)
+        note = f"The folder {folder} no longer exists"
+        if sources and not os.path.isdir(os.path.join(sources, "Dynawo")):
+            note += f": the models kept at the last compilation are read instead, in {sources}"
+            folder = sources
+        else:
+            note += ": the library of the selected Dynawo is read instead" + (
+                f". The files that were different are kept in {sources}" if sources else "")
+            folder = default
+    try:
+        assembly = from_xml(read_xml(name))
+        inspector.reload(resolve_folder(folder, default))
+        draft = _reopened(inspector, assembly, content["draft"])
+        session.assembly_draft = DraftBody(**draft).model_dump()
+        return {"draft": session.assembly_draft, "note": note, **_folder(inspector)}
+    except InspectorError as exc:
+        raise _error(exc)
+    except (SavedModelError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=f"'{name}' cannot be opened: {exc}")
+
+
+@router.delete("/saved/{name}")
+def delete_saved(name: str, from_dynawo: bool = False, session: UserSession = Depends(get_session)):
+    """Delete a saved model, and the model compiled from it in the selected Dynawo when asked."""
+    running = session.compilation
+    if running is not None and running.running and running.assembly.name == name:
+        raise HTTPException(status_code=409, detail=f"'{name}' is being compiled")
+    if not is_saved(name):
+        raise HTTPException(status_code=404, detail=f"'{name}' is not saved")
+    try:
+        if from_dynawo:
+            remove_model(_toolchain(session).library_dir, name)
+        delete_model(name)
+    except (AddModelError, SavedModelError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if session.assembly_draft and session.assembly_draft.get("saved") == name:
+        session.assembly_draft["saved"] = None
+    return saved_models(session)
