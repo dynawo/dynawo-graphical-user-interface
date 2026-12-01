@@ -10,6 +10,7 @@
 
 """Endpoints to read Modelica models and combine them into an assembly."""
 
+import os
 import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -17,19 +18,21 @@ from pydantic import BaseModel
 
 from api.dependencies import get_session
 from api.session_store import UserSession
-from backend.association_custom import ddb_libraries
+from backend.added_models import AddModelError, ModelExists, added_names, check_name, library_names
 from backend.connection_suggestions import suggest
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
 from backend.model_assembly import (
     Assembly,
     Connection,
     Unit,
+    Issue,
     check,
     expected_inputs,
     open_inputs,
     propose_ids,
     to_xml,
 )
+from backend.model_compiler import Compilation
 from backend.model_files import (
     FileReport,
     ModelFileConflict,
@@ -39,13 +42,17 @@ from backend.model_files import (
     write_extvar,
     write_mandatory,
 )
-from backend.modelica_inspector import InspectorError, ModelicaInspector, ModelInfo, resolve_folder
+from backend.modelica_inspector import RESERVED_NAMES, InspectorError, ModelicaInspector, ModelInfo, resolve_folder
 from backend.modelica_library import init_candidates, is_init, list_models
 from backend.modelica_toolchain import Toolchain, toolchain
 
 router = APIRouter(tags=["model-assembly"])
 
 _inspector_lock = threading.Lock()
+
+_MAX_CONCURRENT_COMPILATIONS = int(os.environ.get("MAX_CONCURRENT_COMPILATIONS", "2"))
+_compilation_slots = threading.Semaphore(_MAX_CONCURRENT_COMPILATIONS)
+_compilation_lock = threading.Lock()
 
 
 class UnitBody(BaseModel):
@@ -74,6 +81,10 @@ class AssemblyBody(UnitsBody):
         return Assembly(self.name, _units(self),
                         [Connection(**c.model_dump()) for c in self.connects],
                         [Connection(**c.model_dump()) for c in self.init_connects])
+
+
+class CompileBody(AssemblyBody):
+    replace: bool = False  # replace the model of that name added before
 
 
 class FolderBody(BaseModel):
@@ -188,8 +199,22 @@ def _write_file(session: UserSession, name: str, write) -> dict:
         raise HTTPException(status_code=422, detail=str(exc))
 
 
-def _existing(session: UserSession) -> frozenset[str]:
-    return frozenset(ddb_libraries(session.dynawo_executable)) if session.dynawo_executable else frozenset()
+def _packages(inspector: ModelicaInspector) -> frozenset[str]:
+    """Top-level names of the folder."""
+    return frozenset(n.partition(".")[0] for n in inspector.classes()) | RESERVED_NAMES
+
+
+def _issues(inspector: ModelicaInspector, assembly: Assembly, models_: dict[str, ModelInfo],
+            inits_: dict[str, ModelInfo]) -> list[Issue]:
+    ddb = inspector.toolchain.library_dir
+    return check(assembly, models_, inits_, library_names(ddb), added_names(ddb), _packages(inspector))
+
+
+def _refuse_errors(inspector: ModelicaInspector, assembly: Assembly) -> None:
+    models_, inits_, _ = _read_units(inspector, assembly.units)
+    errors = [i.to_dict() for i in _issues(inspector, assembly, models_, inits_) if i.level == "error"]
+    if errors:
+        raise HTTPException(status_code=422, detail={"message": errors[0]["message"], "issues": errors})
 
 
 @router.get("/availability")
@@ -257,9 +282,13 @@ def inits(name: str, session: UserSession = Depends(get_session)):
 
 
 @router.post("/ids")
-def ids(body: IdsBody):
+def ids(body: IdsBody, session: UserSession = Depends(get_session)):
     """An id for each model of an assembly."""
-    return {"ids": propose_ids(body.models, set(body.taken))}
+    try:
+        packages = _packages(_inspector(session))
+    except InspectorError as exc:
+        raise _error(exc)
+    return {"ids": propose_ids(body.models, set(body.taken) | packages)}
 
 
 @router.post("/suggestions")
@@ -277,9 +306,9 @@ def suggestions(body: UnitsBody, session: UserSession = Depends(get_session)):
 @router.post("/check")
 def check_assembly(body: AssemblyBody, session: UserSession = Depends(get_session)):
     """Issues of an assembly, and the state of its inputs."""
-    assembly = body.assembly()
-    models_, inits_, externals = _read_units(_inspector(session), assembly.units)
-    return {"issues": [i.to_dict() for i in check(assembly, models_, inits_, _existing(session))],
+    assembly, inspector = body.assembly(), _inspector(session)
+    models_, inits_, externals = _read_units(inspector, assembly.units)
+    return {"issues": [i.to_dict() for i in _issues(inspector, assembly, models_, inits_)],
             "inputs": open_inputs(assembly, models_, externals)}
 
 
@@ -323,8 +352,55 @@ def save_mandatory(body: MandatoryBody, session: UserSession = Depends(get_sessi
 def xml(body: AssemblyBody, session: UserSession = Depends(get_session)):
     """The XML of an assembly; refused while it has errors."""
     assembly = body.assembly()
-    models_, inits_, _ = _read_units(_inspector(session), assembly.units)
-    errors = [i.to_dict() for i in check(assembly, models_, inits_, _existing(session)) if i.level == "error"]
-    if errors:
-        raise HTTPException(status_code=422, detail={"message": errors[0]["message"], "issues": errors})
+    _refuse_errors(_inspector(session), assembly)
     return Response(to_xml(assembly), media_type="application/xml")
+
+
+@router.post("/compile")
+def start_compilation(body: CompileBody, session: UserSession = Depends(get_session)):
+    """Compile an assembly with the selected Dynawo and add it to its models."""
+    assembly, inspector = body.assembly(), _inspector(session)
+    tools = inspector.toolchain
+    if not tools.can_compile:
+        raise HTTPException(status_code=400, detail="; ".join(tools.read_problems + tools.compile_problems))
+    try:
+        inspector.reload()  # compiled as the files are now
+        _refuse_errors(inspector, assembly)
+        check_name(tools.library_dir, assembly.name, body.replace)
+        extra = inspector.loaded_files()
+    except InspectorError as exc:
+        raise _error(exc)
+    except ModelExists as exc:
+        raise HTTPException(status_code=409, detail={"message": str(exc), "code": "exists"})
+    except AddModelError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    with _compilation_lock:
+        if session.compilation is not None and session.compilation.running:
+            raise HTTPException(status_code=409, detail={"message": "A compilation is already running",
+                                                         "code": "running"})
+        if not _compilation_slots.acquire(blocking=False):
+            raise HTTPException(status_code=503, detail="Too many compilations are running: try again shortly")
+        session.compilation = Compilation(tools, assembly, inspector.folder, extra, body.replace,
+                                          _compilation_slots.release)
+        session.compilation.start()
+    return session.compilation.to_dict()
+
+
+@router.get("/compile")
+def compilation_state(session: UserSession = Depends(get_session)):
+    """State of the last compilation, null without one."""
+    return session.compilation.to_dict() if session.compilation else None
+
+
+@router.get("/compile/log")
+def compilation_log(session: UserSession = Depends(get_session)):
+    """Log of the last compilation; empty until it ends."""
+    return Response(session.compilation.log if session.compilation else "", media_type="text/plain; charset=utf-8")
+
+
+@router.post("/compile/cancel")
+def cancel_compilation(session: UserSession = Depends(get_session)):
+    if session.compilation is not None:
+        session.compilation.cancel()
+        session.compilation.join(10)
+    return compilation_state(session)

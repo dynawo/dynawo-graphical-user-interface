@@ -17,7 +17,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from backend.desc_parser import get_lib_symbols
+from backend.desc_parser import ddb_stamp, get_lib_symbols
 from backend.jobs_parser import read_all_file_refs, read_network_par, read_solver_info
 
 # Compatibility of a job's input files with a Dynawo version, without running
@@ -28,8 +28,8 @@ _NS = "http://www.rte-france.com/dynawo"
 _FILE_ATTRIBUTES = ("iidmFile", "parFile", "dydFile", "inputFile")
 _EXAMPLES = 5
 
-# (exe, lib) -> (variables, parameters) of its ddb description, None if absent.
-_desc_cache: dict[tuple[str, str], tuple[set[str], set[str]] | None] = {}
+# (exe, lib, ddb stamp) -> (variables, parameters) of its ddb description, None if absent.
+_desc_cache: dict[tuple[str, str, int], tuple[set[str], set[str]] | None] = {}
 
 
 def _local(tag: str) -> str:
@@ -136,7 +136,7 @@ def scan_par_sets(path: str, wanted: set[str]) -> dict[str, set[str]]:
 
 def _desc(exe: str, lib: str) -> tuple[set[str], set[str]] | None:
     """(variables, parameters) of a library of the Dynawo's ddb, None if absent."""
-    key = (exe, lib)
+    key = (exe, lib, ddb_stamp(exe))
     if key not in _desc_cache:
         path = os.path.join(os.path.dirname(exe), "ddb", f"{lib}.desc.xml")
         variables, parameters = get_lib_symbols(exe, lib)

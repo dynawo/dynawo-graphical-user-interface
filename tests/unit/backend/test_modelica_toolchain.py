@@ -47,6 +47,12 @@ def test_complete_install_reads_and_compiles(install):
     assert (tools.omc_version, tools.can_read, tools.can_compile) == ("1.24.5", True, True)
 
 
+def test_space_in_the_path_of_the_dynawo(install, tmp_path):
+    (tmp_path / "a b").symlink_to(os.path.dirname(install("1.24.5")))
+    tools = toolchain(str(tmp_path / "a b" / "dynawo.sh"))
+    assert tools.can_read and not tools.can_compile and "space" in tools.compile_problems[0]
+
+
 def test_install_without_omc(install):
     tools = toolchain(install(None))
     assert not tools.can_read and not tools.can_compile

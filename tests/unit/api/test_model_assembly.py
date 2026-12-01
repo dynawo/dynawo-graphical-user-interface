@@ -10,9 +10,13 @@
 
 """Tests of the /api/model-assembly routes, with a fake OMC."""
 
+import threading
+import time
+
 import pytest
 
 from backend.modelica_toolchain import Toolchain
+from tests.fake_compiler import make_fake_compiler
 from tests.fake_omc import FakeOmc, small_library
 
 UNITS = [{"id": "gen", "model": "Dynawo.Gen", "init": "Dynawo.Gen_INIT"},
@@ -101,7 +105,12 @@ def test_xml_is_refused_while_there_are_errors(client, dynawo):
 
 def test_name_of_an_existing_library(client, dynawo):
     issues = client.post("/api/model-assembly/check", json={"name": "Taken", "units": UNITS}).json()["issues"]
-    assert [i["level"] for i in issues] == ["warning"]
+    assert [i["level"] for i in issues] == ["error"]
+
+
+def test_name_of_the_library(client, dynawo):
+    issues = client.post("/api/model-assembly/check", json={"name": "Modelica", "units": UNITS}).json()["issues"]
+    assert [i["level"] for i in issues] == ["error"]
 
 
 def test_another_folder_is_read(client, dynawo, tmp_path):
@@ -137,7 +146,7 @@ def test_deleting_the_session_or_staying_idle_stops_omc(client, dynawo, session_
     assert dynawo.started[1].closed
 
 
-def test_ids(client):
+def test_ids(client, dynawo):
     assert client.post("/api/model-assembly/ids", json={"models": ["A.Gov", "A.Gov"]}).json() == {"ids": ["gov", "gov2"]}
 
 
@@ -184,3 +193,83 @@ def test_files_of_an_unknown_model(client, dynawo):
     assert client.get("/api/model-assembly/files", params={"name": "../../etc/passwd"}).status_code == 422
     body = {"name": "../../etc/passwd", "token": None}
     assert client.put("/api/model-assembly/files/mandatory", json=body).status_code == 422
+
+
+# ── Compilation ──────────────────────────────────────────────────────────────
+
+def _compile(client, name="New", **options):
+    body = {"name": name, "units": UNITS, "connects": [CONNECT], **options}
+    return client.post("/api/model-assembly/compile", json=body)
+
+
+def _state(client) -> dict:
+    return client.get("/api/model-assembly/compile").json()
+
+
+def _result(client) -> dict:
+    end = time.monotonic() + 10
+    while _state(client)["state"] == "running":
+        assert time.monotonic() < end
+        time.sleep(0.05)
+    return _state(client)
+
+
+def test_compiled_model_is_added_then_replaced_after_confirmation(client, dynawo):
+    make_fake_compiler(dynawo.library.parent.parent)
+    assert _state(client) is None
+    assert _compile(client).json()["state"] == "running"
+    result = _result(client)
+    assert (result["name"], result["state"], result["dynawo"]) == ("New", "succeeded", str(dynawo.library.parent.parent))
+    assert (dynawo.library.parent / "New.desc.xml").exists()
+    assert "omcDynawo" in client.get("/api/model-assembly/compile/log").text
+
+    refused = _compile(client)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "exists")
+    assert _compile(client, replace=True).status_code == 200
+    assert _result(client)["state"] == "succeeded"
+
+
+def test_files_are_read_again_before_compiling(client, dynawo):
+    make_fake_compiler(dynawo.library.parent.parent)
+    client.get("/api/model-assembly/models")
+    _compile(client)
+    assert len(dynawo.started) == 2 and dynawo.started[0].closed
+    _result(client)
+
+
+def test_assembly_with_errors_is_not_compiled(client, dynawo):
+    assert _compile(client, name="Bad name").status_code == 422
+    assert _compile(client, name="Taken", replace=True).status_code == 422
+    assert _state(client) is None
+
+
+def test_dynawo_that_cannot_compile(client, dynawo, monkeypatch):
+    tools = Toolchain("/d", "/d/OM", "1.24.5", str(dynawo.library.parent), (), ("g++ is not installed",))
+    monkeypatch.setattr("api.routers.model_assembly.toolchain", lambda exe: tools)
+    response = _compile(client)
+    assert (response.status_code, response.json()["detail"]) == (400, "g++ is not installed")
+
+
+def test_one_compilation_at_a_time_and_cancel(client, dynawo):
+    make_fake_compiler(dynawo.library.parent.parent, "exec sleep 60")
+    _compile(client)
+    second = _compile(client, name="Other")
+    assert (second.status_code, second.json()["detail"]["code"]) == (409, "running")
+    assert client.post("/api/model-assembly/compile/cancel").json()["state"] == "cancelled"
+    make_fake_compiler(dynawo.library.parent.parent)
+    assert _compile(client, name="Other").status_code == 200
+    assert _result(client)["state"] == "succeeded"
+
+
+def test_too_many_compilations_on_the_server(client, dynawo, monkeypatch):
+    monkeypatch.setattr("api.routers.model_assembly._compilation_slots", threading.Semaphore(0))
+    assert _compile(client).status_code == 503
+
+
+def test_closing_the_session_stops_its_compilation(client, dynawo, session_store):
+    make_fake_compiler(dynawo.library.parent.parent, "exec sleep 60")
+    _compile(client)
+    compilation = dynawo.compilation
+    session_store.delete(dynawo.session_id)
+    compilation.join(10)
+    assert compilation.state == "cancelled"

@@ -45,7 +45,7 @@ _FLAT_PARAMETER = re.compile(
 _STRINGS = re.compile(r'"((?:[^"\\]|\\.)*)"', re.DOTALL)
 
 _PRIMITIVES = {"Real", "Integer", "Boolean", "String"}
-_RESERVED = {"Dynawo", "Modelica", "ModelicaServices", "Complex"}
+RESERVED_NAMES = {"Dynawo", "Modelica", "ModelicaServices", "Complex"}
 _MODEL_RESTRICTIONS = {"model", "block", "class"}
 
 logging.getLogger("OMPython").setLevel(logging.CRITICAL)
@@ -399,21 +399,24 @@ class ModelicaInspector:
         self._models: dict[str, ModelInfo] = {}
         self._mandatory: dict[str, dict[str, str]] = {}
         self._problems: tuple[OmcMessage, ...] = ()
+        self._loaded: tuple[str, ...] = ()
 
     def _start(self):
-        """A new OMC with the folder loaded: (OMC, classes, problems of the added files)."""
+        """A new OMC with the folder loaded: (OMC, classes, problems of the added files, those loaded)."""
         omc = self._factory(self.toolchain)
         try:
             omc.send(f'setCommandLineOptions("{_NO_VALUE_OPTION}")')
             omc.send(f"setModelicaPath({_quote(os.path.join(self.toolchain.omc_home, 'lib', 'omlibrary'))})")
             omc.send("loadModel(Modelica)")
             omc.send(f"loadFile({_quote(os.path.join(self.folder.library_dir, 'Dynawo', 'package.mo'))})")
-            roots, problems = ["Dynawo"], []
+            roots, problems, loaded = ["Dynawo"], [], []
             for file in self.folder.extra:
                 added, issue = self._load_extra(omc, file)
                 roots += added
                 problems += issue
-            return omc, self._list(omc, roots), tuple(problems)
+                if not issue:
+                    loaded.append(file)
+            return omc, self._list(omc, roots), tuple(problems), tuple(loaded)
         except BaseException:
             omc.close()
             raise
@@ -427,7 +430,7 @@ class ModelicaInspector:
             if within:
                 return [], [OmcMessage(f"Declares 'within {within.group(1)}' but is not in that package", file)]
             names = re.findall(r"[\w.]+", omc.send(f"parseFile({_quote(file)})"))
-            if reserved := _RESERVED.intersection(names):
+            if reserved := RESERVED_NAMES.intersection(names):
                 return [], [OmcMessage(f"Redefines {', '.join(sorted(reserved))}", file)]
             omc.send(f"loadFile({_quote(file)})")
             return names, []
@@ -464,7 +467,7 @@ class ModelicaInspector:
         if self._omc is not None and not self._omc.usable:
             self.close()
         if self._omc is None:
-            self._omc, self._classes, self._problems = self._start()
+            self._omc, self._classes, self._problems, self._loaded = self._start()
 
     def classes(self) -> dict[str, ClassEntry]:
         """Models and blocks of the folder, by name."""
@@ -477,6 +480,12 @@ class ModelicaInspector:
         with self._lock:
             self._ready()
             return self._problems
+
+    def loaded_files(self) -> tuple[str, ...]:
+        """Files of the folder loaded after the library."""
+        with self._lock:
+            self._ready()
+            return self._loaded
 
     def model(self, name: str) -> ModelInfo:
         with self._lock:
@@ -534,12 +543,12 @@ class ModelicaInspector:
             previous = self.folder
             self.folder = folder or previous
             try:
-                omc, classes, problems = self._start()
+                omc, classes, problems, loaded = self._start()
             except BaseException:
                 self.folder = previous
                 raise
             self.close()
-            self._omc, self._classes, self._problems = omc, classes, problems
+            self._omc, self._classes, self._problems, self._loaded = omc, classes, problems, loaded
 
     def idle(self, seconds: float) -> bool:
         """Whether OMC runs and has not been used for that long."""
@@ -549,6 +558,6 @@ class ModelicaInspector:
         """Stop OMC; it starts again at the next reading."""
         with self._lock:
             omc, self._omc = self._omc, None
-            self._classes, self._models, self._mandatory, self._problems = {}, {}, {}, ()
+            self._classes, self._models, self._mandatory, self._problems, self._loaded = {}, {}, {}, (), ()
             if omc is not None:
                 omc.close()

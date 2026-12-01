@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from backend.jobs_schema import JobsSchema, schema_for_executable
+from backend.model_compiler import Compilation
 from backend.modelica_inspector import ModelicaInspector
 from backend.models import ChangeLogEntry, CrvChangeLogEntry, RunRecord, StagedEvent
 from backend.session_manager import SessionDir, SessionManager
@@ -108,6 +109,8 @@ class UserSession:
 
     # Model Assembling page: reader of the Modelica models, None until used.
     modelica_inspector: ModelicaInspector | None = None
+    # Its last compilation.
+    compilation: Compilation | None = None
 
     last_active: float = field(default_factory=time.time)
 
@@ -128,6 +131,8 @@ class UserSession:
 
     def cleanup(self) -> None:
         self.close_modelica()
+        if self.compilation is not None:
+            self.compilation.cancel()
         self.session_dir.cleanup()
 
     def _load_jobs_schema(self) -> None:
@@ -185,6 +190,15 @@ class SessionStore:
         for inspector in inspectors:
             if inspector is not None and inspector.idle(seconds):
                 inspector.close()
+
+    def cancel_compilations(self) -> None:
+        """Stop every compilation, and wait for it to clean up."""
+        with self._lock:
+            compilations = [s.compilation for s in self._sessions.values() if s.compilation is not None]
+        for compilation in compilations:
+            compilation.cancel()
+        for compilation in compilations:
+            compilation.join(10)
 
     @property
     def active_count(self) -> int:
