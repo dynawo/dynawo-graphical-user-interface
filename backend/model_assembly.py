@@ -78,12 +78,13 @@ def is_identifier(text: str) -> bool:
     return bool(_IDENTIFIER.fullmatch(text)) and text not in _KEYWORDS
 
 
-def propose_ids(models: list[str], taken: set[str] = frozenset()) -> list[str]:
-    """An id for each model: its short name, numbered when used several times."""
+def propose_ids(models: list[str], taken: set[str] = frozenset(), preferred: dict[str, str] | None = None) -> list[str]:
+    """An id for each model: the preferred one, else its short name; numbered when used several times."""
     used, ids = set(taken), []
     for model in models:
         short = re.sub(r"\W", "_", model.rpartition(".")[2])
         base = candidate = short[:1].lower() + short[1:] if not short[:2].isupper() else short
+        base = candidate = (preferred or {}).get(model, candidate)
         number = 1
         while candidate in used or not is_identifier(candidate):
             number += 1

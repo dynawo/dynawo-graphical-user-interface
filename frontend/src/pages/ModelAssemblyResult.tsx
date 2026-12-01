@@ -14,7 +14,7 @@ import { BuildOutlined, CopyOutlined, DownloadOutlined, FileTextOutlined, SaveOu
 import client from '../api/client'
 import { errorDetail, errorStatus } from '../api/errors'
 import {
-  failureHints, fewNames, STAGE_LABEL, type Built, type Compilation, type Draft, type PlacedIssue,
+  failureHints, fewNames, STAGE_LABEL, type Built, type Compilation, type Draft, type PlacedIssue, type Usability,
 } from './modelAssembly'
 
 const { Text } = Typography
@@ -26,6 +26,8 @@ interface Props {
   draft: Draft
   built: { connects: Built[]; inits: Built[] } | null  // null while the proposals are not known
   issues: PlacedIssue[] | null  // null while not checked
+  usability: Usability | null  // null while not known
+  onRename: (renames: Record<string, string>) => void
   openInit: string[]
   filesToWrite: number
   compileProblems: string[]
@@ -76,9 +78,28 @@ function Outcome({ compilation, openInit }: { compilation: Compilation; openInit
   )
 }
 
+function PowsyblUse({ usability, onRename }: { usability: Usability; onRename: (renames: Record<string, string>) => void }) {
+  const { categories, renames, closest, missing } = usability
+  const ids = Object.entries(renames)
+  if (categories.length > 0) {
+    return <Alert type="info" showIcon description={`Dynamic Association will be able to use it, as ${categories.join(', ')}.`} />
+  }
+  return (
+    <Alert type={ids.length > 0 || closest ? 'warning' : 'info'} showIcon
+      action={ids.length > 0 && <Button size="small" onClick={() => onRename(renames)}>Rename</Button>}
+      description={<>
+        Dynamic Association will not be able to use it:{' '}
+        {ids.length > 0 ? `PowSyBl needs the id ${ids.map(([from, to]) => `"${to}" for "${from}"`).join(', ')}.`
+          : closest ? `for the category ${closest}, PowSyBl also needs ${fewNames(missing)}.`
+            : 'it has the variables of no category of PowSyBl.'}
+        {' '}It can still be used in a .dyd written by hand.
+      </>} />
+  )
+}
+
 /** Preview, save and compilation of the assembly. */
 export default function ModelAssemblyResult({
-  draft, built, issues, openInit, filesToWrite, compileProblems, onSaved, onCompiled,
+  draft, built, issues, usability, onRename, openInit, filesToWrite, compileProblems, onSaved, onCompiled,
 }: Props) {
   const [compilation, setCompilation] = useState<Compilation | null>(null)
   const [starting, setStarting] = useState(false)
@@ -196,6 +217,7 @@ export default function ModelAssemblyResult({
         {filesToWrite > 0 && !empty && (
           <Alert type="warning" showIcon description={`${filesToWrite} file${filesToWrite === 1 ? '' : 's'} of the models to write: see "Files of the models".`} />
         )}
+        {usability && !empty && <PowsyblUse usability={usability} onRename={onRename} />}
         <Space wrap>
           <Tooltip title="Keeps the assembly, even unfinished, out of the Dynawo">
             <Button icon={<SaveOutlined />} loading={saving} disabled={empty || !body || running} onClick={() => send('save', false)}>Save</Button>

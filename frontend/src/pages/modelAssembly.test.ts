@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildConnections, candidateGroups, extvarNeed, failureHints, filesToWrite, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
-  removeUnit, renameUnit, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
+  removeUnit, renameUnit, renameUnits, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
   type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row,
 } from './modelAssembly'
 
@@ -120,6 +120,10 @@ describe('units', () => {
     expect(renamed.choices).toEqual({ 'gen.efdPu': 'avr.efdPu', 'avr.UsPu': null })
     expect(renamed.init_choices).toEqual({ 'avr.x': 'gen.y' })
     expect(renamed.manual[0].id2).toBe('avr')
+  })
+
+  it('are renamed several at once', () => {
+    expect(renameUnits(draft, { gen: 'generator', reg: 'avr' }).choices).toEqual({ 'generator.efdPu': 'avr.efdPu', 'avr.UsPu': null })
   })
 
   it('removed, lose what concerned them', () => {

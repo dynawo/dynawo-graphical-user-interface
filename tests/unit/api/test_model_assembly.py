@@ -157,6 +157,21 @@ def test_parameters_to_give(client, dynawo):
     assert answer[2]["error"]
 
 
+def test_ids_and_usability_follow_what_powsybl_uses(client, dynawo, monkeypatch):
+    interfaces = {"Machine": {"variables": ["generator_terminal", "generator_UPu", "generator_switchOffSignal1"],
+                              "parameters": ["generator_SNom"]}}
+    monkeypatch.setattr("api.routers.model_assembly.powsybl_interfaces", lambda session: interfaces)
+    ids = client.post("/api/model-assembly/ids", json={"models": ["Dynawo.Gen", "Dynawo.Reg"]}).json()["ids"]
+    assert ids == ["generator", "reg"]
+    check = lambda units: client.post("/api/model-assembly/check", json={"name": "X", "units": units}).json()["usability"]
+    assert check(UNITS)["renames"] == {"gen": "generator"}
+    assert check([{**UNITS[0], "id": "generator"}, UNITS[1]])["categories"] == ["Machine"]
+
+
+def test_usability_is_not_given_when_not_known(client, dynawo):
+    assert client.post("/api/model-assembly/check", json={"name": "X", "units": UNITS}).json()["usability"] is None
+
+
 def test_reload_starts_a_new_omc(client, dynawo):
     client.get("/api/model-assembly/models")
     assert client.post("/api/model-assembly/reload").status_code == 200

@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
 from api.dependencies import get_session
+from api.routers.dynamic_association import powsybl_interfaces
 from api.session_store import UserSession
 from backend.added_models import AddModelError, ModelExists, added_names, check_name, library_names
 from backend.assembly_parameters import parameters_to_give
@@ -48,6 +49,7 @@ from backend.model_files import (
 from backend.modelica_inspector import RESERVED_NAMES, InspectorError, ModelicaInspector, ModelInfo, resolve_folder
 from backend.modelica_library import copy_library, init_candidates, is_init, list_models
 from backend.modelica_toolchain import Toolchain, toolchain
+from backend.powsybl_usability import propose_id, usability
 from backend.saved_models import SavedModelError, add_compiled, is_saved, model_folder, save_model
 
 router = APIRouter(tags=["model-assembly"])
@@ -340,11 +342,15 @@ def inits(name: str, session: UserSession = Depends(get_session)):
 @router.post("/ids")
 def ids(body: IdsBody, session: UserSession = Depends(get_session)):
     """An id for each model of an assembly."""
+    inspector = _inspector(session)
     try:
-        packages = _packages(_inspector(session))
+        packages = _packages(inspector)
     except InspectorError as exc:
         raise _error(exc)
-    return {"ids": propose_ids(body.models, set(body.taken) | packages)}
+    interfaces = powsybl_interfaces(session)
+    read = _read(inspector, {name: name for name in body.models}) if interfaces else {}
+    preferred = {name: id_ for name, m in read.items() if (id_ := propose_id(m, interfaces))}
+    return {"ids": propose_ids(body.models, set(body.taken) | packages, preferred)}
 
 
 @router.post("/suggestions")
@@ -364,11 +370,13 @@ def suggestions(body: UnitsBody, session: UserSession = Depends(get_session)):
 
 @router.post("/check")
 def check_assembly(body: AssemblyBody, session: UserSession = Depends(get_session)):
-    """Issues of an assembly, and the state of its inputs."""
+    """Issues of an assembly, the state of its inputs, and whether PowSyBl can use it (null when not known)."""
     assembly, inspector = body.assembly(), _inspector(session)
     models_, inits_, externals = _read_units(inspector, assembly.units)
+    interfaces = powsybl_interfaces(session)
     return {"issues": [i.to_dict() for i in _issues(inspector, assembly, models_, inits_)],
-            "inputs": open_inputs(assembly, models_, externals)}
+            "inputs": open_inputs(assembly, models_, externals),
+            "usability": usability(assembly.units, models_, interfaces).to_dict() if interfaces else None}
 
 
 @router.post("/files")
