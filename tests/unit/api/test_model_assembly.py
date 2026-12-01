@@ -1,0 +1,137 @@
+#
+# Copyright (c) 2026, RTE (http://www.rte-france.com)
+# See AUTHORS.txt
+# All rights reserved.
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, you can obtain one at http://mozilla.org/MPL/2.0/.
+# SPDX-License-Identifier: MPL-2.0
+#
+
+"""Tests of the /api/model-assembly routes, with a fake OMC."""
+
+import pytest
+
+from backend.modelica_toolchain import Toolchain
+from tests.fake_omc import FakeOmc, small_library
+
+UNITS = [{"id": "gen", "model": "Dynawo.Gen", "init": "Dynawo.Gen_INIT"},
+         {"id": "reg", "model": "Dynawo.Reg", "init": "Dynawo.Reg_INIT"}]
+CONNECT = {"id1": "reg", "var1": "efdPu", "id2": "gen", "var2": "efdPu"}
+
+
+@pytest.fixture
+def dynawo(client, session_store, tmp_path, monkeypatch):
+    """A selected Dynawo whose OMC is fake; returns the OMC processes started."""
+    started = []
+    library = tmp_path / "dynawo" / "ddb"
+    (library / "Dynawo").mkdir(parents=True)
+    (library / "Dynawo" / "package.mo").write_text("")
+    (library / "Taken.desc.xml").write_text("<model/>")
+    tools = Toolchain(str(library.parent), str(library.parent / "OpenModelica"), "1.24.5", str(library))
+    monkeypatch.setattr("api.routers.model_assembly.toolchain", lambda exe: tools)
+
+    def start(_tools):
+        started.append(FakeOmc(small_library(), partial={"Dynawo.BaseGen"}))
+        return started[-1]
+    monkeypatch.setattr("backend.modelica_inspector.OmcSession", start)
+    client.get("/api/health")
+    client.get("/api/model-assembly/availability")
+    session = next(iter(session_store._sessions.values()))
+    session.dynawo_executable = str(library.parent / "dynawo.sh")
+    session.started = started
+    return session
+
+
+def test_without_dynawo_the_reason_is_given(client):
+    answer = client.get("/api/model-assembly/availability").json()
+    assert answer["can_read"] is False and "No Dynawo selected" in answer["read_problems"][0]
+    assert client.get("/api/model-assembly/models").status_code == 400
+
+
+def test_dynawo_that_cannot_read_models(client, dynawo, monkeypatch):
+    tools = Toolchain("/d", "/d/OM", None, "/d/ddb", ("no OMC",))
+    monkeypatch.setattr("api.routers.model_assembly.toolchain", lambda exe: tools)
+    response = client.get("/api/model-assembly/models")
+    assert (response.status_code, response.json()["detail"]) == (400, "no OMC")
+
+
+def test_models_of_the_folder(client, dynawo):
+    answer = client.get("/api/model-assembly/models").json()
+    assert [m["name"] for m in answer["models"]] == ["Dynawo.Gen", "Dynawo.Reg"]
+    assert answer["default"] is True and answer["problems"] == []
+
+
+def test_model_and_its_init(client, dynawo):
+    model = client.get("/api/model-assembly/model", params={"name": "Dynawo.Gen"}).json()
+    assert "terminal" in [c["name"] for c in model["connectors"]]
+    candidates = client.get("/api/model-assembly/init-candidates", params={"name": "Dynawo.Gen"}).json()["candidates"]
+    assert candidates[0]["name"] == "Dynawo.Gen_INIT"
+    assert client.get("/api/model-assembly/model", params={"name": "quit()"}).status_code == 422
+
+
+def test_suggestions_for_several_models(client, dynawo):
+    answer = client.post("/api/model-assembly/suggestions", json={"units": UNITS}).json()
+    proposed = {(s["unit"], s["connector"]["name"]): s["proposed"] and (s["proposed"]["unit"], s["proposed"]["variable"])
+                for s in answer["connect"]}
+    assert proposed[("gen", "efdPu")] == ("reg", "efdPu")
+    assert proposed[("reg", "UsPu")] == ("gen", "UStatorPu")
+    assert [s["proposed"]["variable"] for s in answer["init_connect"]] == ["Efd0Pu"]
+    assert answer["unreadable"] == []
+
+
+def test_check_and_xml(client, dynawo):
+    body = {"name": "MyGenerator", "units": UNITS, "connects": [CONNECT], "init_connects": []}
+    answer = client.post("/api/model-assembly/check", json=body).json()
+    assert answer["issues"] == []
+    assert {"connected", "no_extvar"} == {i["state"] for i in answer["inputs"]}
+    xml = client.post("/api/model-assembly/xml", json=body)
+    assert xml.status_code == 200 and b'id="MyGenerator"' in xml.content
+
+
+def test_xml_is_refused_while_there_are_errors(client, dynawo):
+    body = {"name": "Bad name", "units": UNITS}
+    response = client.post("/api/model-assembly/xml", json=body)
+    assert response.status_code == 422 and "Bad name" in response.json()["detail"]["message"]
+
+
+def test_name_of_an_existing_library(client, dynawo):
+    issues = client.post("/api/model-assembly/check", json={"name": "Taken", "units": UNITS}).json()["issues"]
+    assert [i["level"] for i in issues] == ["warning"]
+
+
+def test_another_folder_is_read(client, dynawo, tmp_path):
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "Mine.mo").write_text("model Mine end Mine;")
+    answer = client.put("/api/model-assembly/folder", json={"folder": str(own)}).json()
+    assert (answer["folder"], answer["default"]) == (str(own), False)
+    assert client.put("/api/model-assembly/folder", json={}).json()["default"] is True
+    assert client.put("/api/model-assembly/folder", json={"folder": "/nowhere"}).status_code == 422
+
+
+def test_reload_starts_a_new_omc(client, dynawo):
+    client.get("/api/model-assembly/models")
+    assert client.post("/api/model-assembly/reload").status_code == 200
+    assert [o.closed for o in dynawo.started] == [True, False]
+
+
+def test_changing_dynawo_stops_omc(client, dynawo):
+    client.get("/api/model-assembly/models")
+    dynawo.dynawo_executable = "/other/dynawo.sh"
+    assert dynawo.started[0].closed and dynawo.modelica_inspector is None
+
+
+def test_deleting_the_session_or_staying_idle_stops_omc(client, dynawo, session_store):
+    client.get("/api/model-assembly/models")
+    session_store.stop_idle_modelica(60)
+    assert not dynawo.started[0].closed
+    session_store.stop_idle_modelica(-1)
+    assert dynawo.started[0].closed
+    client.get("/api/model-assembly/models")
+    session_store.delete(dynawo.session_id)
+    assert dynawo.started[1].closed
+
+
+def test_ids(client):
+    assert client.post("/api/model-assembly/ids", json={"models": ["A.Gov", "A.Gov"]}).json() == {"ids": ["gov", "gov2"]}
