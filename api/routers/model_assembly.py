@@ -23,6 +23,7 @@ from api.session_store import UserSession
 from backend.added_models import AddModelError, ModelExists, added_names, check_name, free_name, library_names, remove_model
 from backend.assembly_parameters import parameters_to_give
 from backend.connection_suggestions import Suggestion, suggest
+from backend.dynawo_sources import SourcesConflict, SourcesError, apply_plan, make_plan
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
 from backend.model_assembly import (
     Assembly,
@@ -128,6 +129,14 @@ class OpenXmlBody(BaseModel):
 
 class XmlFolderBody(BaseModel):
     path: str
+
+
+class SourcesBody(AssemblyBody):
+    path: str  # of the Dynawo sources
+    description: str = ""
+    token: str = ""  # of the plan shown
+    replace: bool = False  # replace the XML of that name in the sources
+    fixes: list[str] = []  # those of the plan to make
 
 
 class FolderBody(BaseModel):
@@ -691,3 +700,38 @@ def delete_saved(name: str, from_dynawo: bool = False, session: UserSession = De
     if session.assembly_draft and session.assembly_draft.get("saved") == name:
         session.assembly_draft["saved"] = None
     return saved_models(session)
+
+
+# ── Dynawo sources ───────────────────────────────────────────────────────────
+
+def _plan(body: SourcesBody, session: UserSession):
+    inspector, assembly = _inspector(session), body.assembly()
+    try:
+        models_, inits_, _ = _read_units(inspector, assembly.units)
+        # Its name is judged by the sources, not by the models of the selected Dynawo.
+        errors = [i for i in check(assembly, models_, inits_, packages=_packages(inspector)) if i.level == "error"]
+        if errors:
+            raise HTTPException(status_code=422, detail=f"The assembly has errors: {errors[0].message}")
+        return make_plan(body.path, assembly, body.description, inspector)
+    except InspectorError as exc:
+        raise _error(exc)
+    except SourcesError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/sources/plan")
+def sources_plan(body: SourcesBody, session: UserSession = Depends(get_session)):
+    """What adding an assembly to Dynawo sources changes, and what its models need there; nothing is written."""
+    return _plan(body, session).to_dict()
+
+
+@router.post("/sources/add")
+def add_to_sources(body: SourcesBody, session: UserSession = Depends(get_session)):
+    """Make the changes of the plan shown."""
+    plan = _plan(body, session)
+    try:
+        return {"written": apply_plan(plan, body.token, body.replace, body.fixes)}
+    except SourcesConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except SourcesError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))

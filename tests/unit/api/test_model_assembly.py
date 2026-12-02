@@ -19,6 +19,7 @@ from backend.modelica_toolchain import Toolchain
 from backend.saved_models import read_model
 from tests.fake_compiler import make_fake_compiler
 from tests.fake_omc import FakeOmc, small_library
+from tests.fake_sources import make_sources
 
 UNITS = [{"id": "gen", "model": "Dynawo.Gen", "init": "Dynawo.Gen_INIT"},
          {"id": "reg", "model": "Dynawo.Reg", "init": "Dynawo.Reg_INIT"}]
@@ -542,3 +543,34 @@ def test_folder_that_cannot_be_listed(client, dynawo, tmp_path, monkeypatch):
     monkeypatch.setattr("api.routers.model_assembly._MAX_XML_FILES", 0)
     _write_xml(tmp_path / "a.xml", "A")
     assert "too many" in _xml_folder(client, tmp_path).json()["detail"]
+
+
+# ── Dynawo sources ───────────────────────────────────────────────────────────
+
+def _sources(client, action: str, path, name="New", **options):
+    body = {"name": name, "units": UNITS, "connects": [CONNECT], "path": str(path), **options}
+    return client.post(f"/api/model-assembly/sources/{action}", json=body)
+
+
+def test_assembly_is_added_to_the_sources_after_its_plan(client, dynawo, tmp_path):
+    modelica = make_sources(tmp_path / "dynawo-src")
+    plan = _sources(client, "plan", tmp_path / "dynawo-src", "Taken").json()  # a name of the Dynawo, not of the sources
+    assert plan["xml_state"] == "new" and [c["text"] for c in plan["cmake"] if c["added"]] == ["  Taken.xml"]
+    assert not (modelica / "PreassembledModels" / "Taken.xml").exists()
+    assert {"message": "Dynawo/Gen.mo is not in the sources", "fix": None} in plan["issues"]
+
+    assert _sources(client, "add", modelica, "Taken", token="other").status_code == 409
+    written = _sources(client, "add", modelica, "Taken", token=plan["token"]).json()["written"]
+    assert written == [plan["xml_path"], plan["cmake_path"]]
+    assert "  Taken.xml\n" in (modelica / "PreassembledModels" / "CMakeLists.txt").read_text()
+
+
+def test_sources_that_are_not_some(client, dynawo, tmp_path):
+    response = _sources(client, "plan", tmp_path)
+    assert response.status_code == 422 and "No Dynawo sources" in response.json()["detail"]
+
+
+def test_assembly_with_errors_is_not_added_to_the_sources(client, dynawo, tmp_path):
+    make_sources(tmp_path / "src")
+    for name in ("Bad name", "../out", "Modelica"):
+        assert _sources(client, "add", tmp_path / "src", name).status_code == 422

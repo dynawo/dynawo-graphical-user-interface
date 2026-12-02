@@ -10,9 +10,9 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  buildConnections, candidateGroups, extvarNeed, failureHints, filesToWrite, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  buildConnections, candidateGroups, changesSources, chosenFixes, extvarNeed, failureHints, filesToWrite, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
   removeUnit, renameUnit, renameUnits, savedState, searchXml, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
-  type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row, type SavedModel,
+  type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row, type SavedModel, type SourcesPlan,
 } from './modelAssembly'
 
 const input = (name: string): Connector => ({ name, type: 'Real', direction: 'input', dims: [], description: '' })
@@ -264,5 +264,25 @@ describe('assemblies of a folder', () => {
     const models = [xml('GenA', 'P.Gen', 'P.St4b'), xml('GenB', 'P.Gen', 'St4b.Other')]
     expect(searchXml(models, 'gen ST4B').map(m => m.name)).toEqual(['GenA'])
     expect(searchXml(models, '')).toHaveLength(2)
+  })
+})
+
+describe('plan of the sources', () => {
+  const plan = (extra: Partial<SourcesPlan>): SourcesPlan => ({
+    modelica: '', version: null, xml_path: '', xml: '', xml_state: 'same', cmake_path: '', cmake: [], token: '', issues: [], ...extra,
+  })
+
+  it('changes something unless the assembly is already there and listed', () => {
+    const changes = (extra: Partial<SourcesPlan>, ...refused: string[]) => changesSources(plan(extra), new Set(refused))
+    expect(changes({})).toBe(false)
+    expect(changes({ xml_state: 'different' })).toBe(true)
+    expect(changes({ cmake: [{ text: '  A.xml', added: true }] })).toBe(true)
+    const issues = [{ message: 'a', fix: { id: 'f', path: '', lines: [] } }, { message: 'b', fix: null }]
+    expect([changes({ issues }), changes({ issues }, 'f')]).toEqual([true, false])
+  })
+
+  it('makes the lines proposed but those refused', () => {
+    const issues = ['f', 'g'].map(id => ({ message: id, fix: { id, path: '', lines: [] } }))
+    expect(chosenFixes(plan({ issues }), new Set(['f']))).toEqual(['g'])
   })
 })
