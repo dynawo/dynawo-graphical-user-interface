@@ -17,7 +17,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 
-# getModelInstance, as the inspector reads it, is the one of this version.
+# Earlier versions ship an OpenModelica without the commands the models are read with.
+MIN_DYNAWO_VERSION = (2, 0, 0)
 MIN_OMC_VERSION = (1, 24)
 
 _VERSION = re.compile(r"(\d+(?:\.\d+)+)")
@@ -72,6 +73,21 @@ def _omc_version(omc: str, _mtime: float, root: str, omc_home: str) -> str | Non
     return match.group(1) if match else None
 
 
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in _VERSION.search(version).group(1).split("."))
+
+
+def _too_old(exe: str) -> str | None:
+    """The version of the Dynawo when it is before 2.0.0; None when it is not, or cannot be told."""
+    from backend.association_generate import read_dynawo_version
+
+    try:
+        version = read_dynawo_version(exe)
+        return version if _numbers(version) < MIN_DYNAWO_VERSION else None
+    except (RuntimeError, AttributeError, ValueError):
+        return None
+
+
 def toolchain(exe: str) -> Toolchain:
     """Toolchain of the Dynawo whose dynawo.sh is `exe`."""
     root = os.path.dirname(os.path.abspath(exe))
@@ -81,15 +97,19 @@ def toolchain(exe: str) -> Toolchain:
 
     read: list[str] = []
     version = None
-    if not os.access(omc, os.X_OK):
+    needed = ".".join(str(n) for n in MIN_DYNAWO_VERSION)
+    if old := _too_old(exe):
+        read.append(f"Model Assembly needs Dynawo {needed} or later: earlier versions do not support it "
+                    f"(this one is {old.split()[0]})")
+    elif not os.access(omc, os.X_OK):
         read.append("This Dynawo does not include OpenModelica: choose a version distributed with it (\"omc\")")
     else:
         version = _omc_version(omc, os.path.getmtime(omc), root, omc_home)
         if version is None:
             read.append("The OpenModelica compiler of this Dynawo does not start")
-        elif tuple(int(n) for n in version.split("."))[:2] < MIN_OMC_VERSION:
-            needed = ".".join(str(n) for n in MIN_OMC_VERSION)
-            read.append(f"This Dynawo includes OpenModelica {version}: {needed} or later is needed")
+        elif _numbers(version)[:2] < MIN_OMC_VERSION:
+            read.append(f"Model Assembly needs Dynawo {needed} or later: this one includes OpenModelica {version}, "
+                        "which does not support it")
     if not os.path.isfile(os.path.join(library_dir, "Dynawo", "package.mo")):
         read.append("This Dynawo does not include its Modelica library (ddb/Dynawo)")
 

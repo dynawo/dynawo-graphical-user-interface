@@ -61,8 +61,23 @@ def test_install_without_omc(install):
 
 def test_omc_too_old_is_refused_with_its_version(install):
     tools = toolchain(install("1.13.2"))
-    assert not tools.can_read
-    assert "1.13.2" in tools.read_problems[0]
+    assert not tools.can_read and not tools.can_compile
+    assert "needs Dynawo 2.0.0 or later" in tools.read_problems[0] and "1.13.2" in tools.read_problems[0]
+
+
+@pytest.mark.parametrize("version,refused", [("1.8.0 (rev:v1.8-abc)", True), ("2.0.0 (rev:-)", False), ("2.1.0", False),
+                                             (None, False)])
+def test_dynawo_before_2_0_0_is_refused(install, monkeypatch, version, refused):
+    def read(exe):
+        if version is None:
+            raise RuntimeError("no version")
+        return version
+    monkeypatch.setattr("backend.association_generate.read_dynawo_version", read)
+    tools = toolchain(install("1.24.5"))
+    assert tools.can_read is not refused
+    if refused:
+        assert tools.read_problems == ("Model Assembly needs Dynawo 2.0.0 or later: earlier versions do not support it "
+                                       "(this one is 1.8.0)",)
 
 
 def test_install_without_library(install):
