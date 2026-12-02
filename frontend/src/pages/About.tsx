@@ -14,6 +14,7 @@ import {
   CloudUploadOutlined,
   ClusterOutlined,
   ControlOutlined,
+  DeploymentUnitOutlined,
   EditOutlined,
   LineChartOutlined,
   PlayCircleOutlined,
@@ -48,6 +49,12 @@ const STEPS = [
     title: 'Load Flow / DynaFlow',
     icon: <ThunderboltOutlined />,
     description: 'Compute a starting point with OpenLoadFlow or DynaFlow, and run an N-1 security analysis.',
+  },
+  {
+    title: 'Model Assembly',
+    icon: <DeploymentUnitOutlined />,
+    description: 'Combine several Modelica models (from the Dynawo library or your own) into a new model, '
+      + 'connect them, compile it with the selected Dynawo, and add it to the Dynawo sources if wanted.',
   },
   {
     title: 'Dynamic Association',
