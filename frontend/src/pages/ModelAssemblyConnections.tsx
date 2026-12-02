@@ -8,13 +8,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //
 
-import { useMemo, useState } from 'react'
-import { Alert, Button, Card, Collapse, Empty, Select, Space, Tag, Tooltip, Typography } from 'antd'
+import { Fragment, useMemo, useState } from 'react'
+import { Alert, Button, Card, Collapse, Empty, Select, Space, Tag, Tooltip, Typography, theme } from 'antd'
 import { DeleteOutlined, PlusOutlined, UndoOutlined } from '@ant-design/icons'
 import {
-  buildConnections, candidateGroups, canJoin, choose, connectedPorts, isChosen, isMainRow, portKey, rowKey, sourceOf, splitPort,
-  staleChoices,
-  type Choices, type Connection, type ConnectionKind, type Connector, type ModelInfo, type PlacedIssue, type Row,
+  buildConnections, byUnit, candidateGroups, canJoin, choose, connectedPorts, isChosen, isMainRow, portKey, rowKey, sourceOf, splitPort,
+  shortName, staleChoices,
+  type Choices, type Connection, type ConnectionKind, type Connector, type ModelInfo, type PlacedIssue, type Row, type Unit,
 } from './modelAssembly'
 
 const { Text } = Typography
@@ -34,6 +34,7 @@ interface Props {
   kind: ConnectionKind
   title: string
   rows: Row[]
+  units: Unit[]
   choices: Choices
   manual: Connection[]
   models: Record<string, ModelInfo>  // by unit
@@ -41,6 +42,9 @@ interface Props {
   onChoices: (choices: Choices) => void
   onManual: (manual: Connection[]) => void
 }
+
+const descriptionOf = (option: object): string | undefined =>
+  'description' in option && typeof option.description === 'string' ? option.description : undefined
 
 function Messages({ issues }: { issues: PlacedIssue[] }) {
   return issues.map((issue, i) => (
@@ -50,8 +54,9 @@ function Messages({ issues }: { issues: PlacedIssue[] }) {
 
 /** Connections between the models of the assembly, or between their INIT models. */
 export default function ModelAssemblyConnections({
-  kind, title, rows, choices, manual, models, issues, onChoices, onManual,
+  kind, title, rows, units, choices, manual, models, issues, onChoices, onManual,
 }: Props) {
+  const { token } = theme.useToken()
   const init = kind === 'initConnect'
   const built = useMemo(() => buildConnections(rows, choices, manual), [rows, choices, manual])
   const connected = useMemo(() => connectedPorts(built), [built])
@@ -82,22 +87,34 @@ export default function ModelAssemblyConnections({
       { label: 'Not connected', options: [{ value: OPEN, label: 'not connected here' }] },
       ...groups.map(g => ({
         label: g.label,
-        options: g.ports.map(p => ({ value: p, label: p, title: connectors.get(p)?.description })),
+        options: g.ports.map(p => ({ value: p, label: p, description: connectors.get(p)?.description })),
       })),
       ...(known || source === null ? [] : [{ label: 'No longer possible', options: [{ value: source, label: source }] }]),
     ]
     const rowIssues = own.filter(issue => issue.row === key)
     return (
       <tr key={key} data-row={key}>
-        <td style={{ padding: '4px 12px 4px 0', verticalAlign: 'top' }}>
-          <Tooltip title={row.connector.description} mouseEnterDelay={0.4}>
-            <Text style={{ lineHeight: '24px' }}><Text type="secondary">{row.unit}.</Text>{row.connector.name}</Text>
+        <td style={{ padding: '4px 12px 4px 16px', verticalAlign: 'top', maxWidth: 360 }}>
+          <Text style={{ lineHeight: '24px' }}>{row.connector.name}</Text>
+          {row.connector.description && (
+            <div><Text type="secondary" style={{ fontSize: 12 }}>{row.connector.description}</Text></div>
+          )}
+        </td>
+        <td style={{ padding: '4px 8px 4px 0', verticalAlign: 'top' }}>
+          <Tooltip title={row.connector.direction === 'input' ? 'Its value comes from' : 'Joined with'}>
+            <Text type="secondary" style={{ lineHeight: '24px', fontSize: 16 }}>{row.connector.direction === 'input' ? '←' : '↔'}</Text>
           </Tooltip>
         </td>
         <td style={{ padding: '4px 12px 4px 0', width: 380, verticalAlign: 'top' }}>
           <Select size="small" style={{ width: '100%' }} showSearch value={source ?? OPEN} options={options}
             status={rowIssues.some(i => i.level === 'error') ? 'error' : undefined}
-            popupMatchSelectWidth={false}
+            popupMatchSelectWidth={false} aria-label={`Source of ${key}`}
+            optionRender={o => (
+              <div>
+                <div>{o.data.label}</div>
+                {descriptionOf(o.data) && <Text type="secondary" style={{ fontSize: 12 }}>{descriptionOf(o.data)}</Text>}
+              </div>
+            )}
             onChange={v => onChoices(choose(row, v === OPEN ? null : v, choices))} />
           <Messages issues={rowIssues} />
         </td>
@@ -124,8 +141,32 @@ export default function ModelAssemblyConnections({
     )
   }
 
+  // A unit, then the lines of its variables.
+  const header = (unit: string) => {
+    const of = units.find(u => u.id === unit)
+    const model = models[unit]
+    const name = model?.name ?? (init ? of?.init : of?.model) ?? ''
+    return (
+      <tr key={`unit ${unit}`} data-unit-header={unit}>
+        <td colSpan={4} style={{ padding: '10px 0 2px', borderBottom: `1px solid ${token.colorSplit}` }}>
+          <Space size={6} wrap>
+            <Text strong>{unit}</Text>
+            <Tooltip title={name}><Text>— {shortName(name)}</Text></Tooltip>
+            {model?.description && <Text type="secondary">({model.description})</Text>}
+            {init && of && <Text type="secondary" style={{ fontSize: 12 }}>· INIT of {shortName(of.model)}</Text>}
+          </Space>
+        </td>
+      </tr>
+    )
+  }
   const table = (lines: Row[]) => (
-    <div style={{ overflowX: 'auto' }}><table><tbody>{lines.map(line)}</tbody></table></div>
+    <div style={{ overflowX: 'auto' }}>
+      <table style={{ borderCollapse: 'collapse' }}><tbody>
+        {byUnit(lines, units).map(group => (
+          <Fragment key={group.unit}>{header(group.unit)}{group.rows.map(line)}</Fragment>
+        ))}
+      </tbody></table>
+    </div>
   )
 
   const from = adding?.from ? connectors.get(adding.from) : undefined

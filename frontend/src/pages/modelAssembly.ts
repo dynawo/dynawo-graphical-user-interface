@@ -24,7 +24,7 @@ export interface Connection { id1: string; var1: string; id2: string; var2: stri
 export interface Connector {
   name: string; type: string; direction: 'input' | 'output' | null; dims: string[]; description: string
 }
-export interface ModelInfo { name: string; connectors: Connector[] }
+export interface ModelInfo { name: string; description: string; connectors: Connector[] }
 export interface InitCandidate { name: string; computed: number | null; needed: number; inputs: number | null }
 
 export interface Candidate { unit: string; variable: string; reason: string }
@@ -142,6 +142,12 @@ export function isMainRow(row: Row, choices: Choices, connected: Set<string>, in
   if (choices[key] !== undefined || connected.has(key)) return true
   if (row.connector.direction !== 'input') return false
   return init || row.state === 'to_connect' || row.state === 'no_extvar'
+}
+
+/** Rows by unit, in the order of the units of the assembly. */
+export function byUnit(rows: Row[], units: Unit[]): { unit: string; rows: Row[] }[] {
+  const order = [...new Set([...units.map(u => u.id), ...rows.map(r => r.unit)])]
+  return order.map(unit => ({ unit, rows: rows.filter(r => r.unit === unit) })).filter(g => g.rows.length > 0)
 }
 
 export const canJoin = (a: Connector, b: Connector) =>
