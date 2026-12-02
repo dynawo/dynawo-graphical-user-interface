@@ -401,10 +401,10 @@ export default function ModelAssembly() {
           )}
           {units.length > 0 && (
             <Spin spinning={!current && !!library}>
-              <ModelAssemblyConnections kind="connect" title="Connections between the models" rows={suggested.data.connect}
+              <ModelAssemblyConnections kind="connect" title="Connections between the models" rows={suggested.data.connect} units={units}
                 choices={draft.choices} manual={draft.manual} models={modelsByUnit} issues={issues}
                 onChoices={choices => update(d => ({ ...d, choices }))} onManual={manual => update(d => ({ ...d, manual }))} />
-              <ModelAssemblyConnections kind="initConnect" title="Connections between the INIT models" rows={suggested.data.init_connect}
+              <ModelAssemblyConnections kind="initConnect" title="Connections between the INIT models" rows={suggested.data.init_connect} units={units}
                 choices={draft.init_choices} manual={draft.init_manual} models={initsByUnit} issues={issues}
                 onChoices={init_choices => update(d => ({ ...d, init_choices }))}
                 onManual={init_manual => update(d => ({ ...d, init_manual }))} />

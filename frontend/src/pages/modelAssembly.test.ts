@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  buildConnections, candidateGroups, changesSources, chosenFixes, extvarNeed, failureHints, fileNeeds, filesToWrite, needText, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  buildConnections, byUnit, candidateGroups, changesSources, chosenFixes, extvarNeed, failureHints, fileNeeds, filesToWrite, needText, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
   removeUnit, renameUnit, renameUnits, savedState, searchXml, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
   type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row, type SavedModel, type SourcesPlan,
 } from './modelAssembly'
@@ -74,6 +74,13 @@ describe('issues', () => {
 })
 
 describe('rows', () => {
+  it('are grouped by unit, in the order of the assembly', () => {
+    const units = [{ id: 'reg', model: 'A.Reg', init: null }, { id: 'gen', model: 'A.Gen', init: null }]
+    const rows = [GEN, REG, row('gen', 'PmPu'), row('extra', 'x')]
+    expect(byUnit(rows, units).map(g => [g.unit, g.rows.map(r => r.connector.name)])).toEqual([
+      ['reg', ['UsPu']], ['gen', ['efdPu', 'PmPu']], ['extra', ['x']]])
+  })
+
   it('shown at first are those that need a value, are connected or were set', () => {
     const optional = row('gov', 'p', [], { state: 'optional' })
     const terminal = row('gen', 'terminal', [], { state: null })
