@@ -30,7 +30,7 @@ interface Props {
   usability: Usability | null  // null while not known
   onRename: (renames: Record<string, string>) => void
   openInit: string[]
-  filesToWrite: number
+  fileProblem: string | null  // files of the models to write first
   compileProblems: string[]
   onSaved: (name: string) => void
   onCompiled: () => void
@@ -100,7 +100,7 @@ function PowsyblUse({ usability, onRename }: { usability: Usability; onRename: (
 
 /** Preview, save and compilation of the assembly. */
 export default function ModelAssemblyResult({
-  draft, built, issues, usability, onRename, openInit, filesToWrite, compileProblems, onSaved, onCompiled,
+  draft, built, issues, usability, onRename, openInit, fileProblem, compileProblems, onSaved, onCompiled,
 }: Props) {
   const [compilation, setCompilation] = useState<Compilation | null>(null)
   const [starting, setStarting] = useState(false)
@@ -205,7 +205,7 @@ export default function ModelAssemblyResult({
 
   const empty = draft.units.length === 0
   const notReady = empty ? 'Add models first' : !body || !issues ? 'Being checked' : errors.length > 0 ? 'The assembly has errors' : null
-  const cannotCompile = compileProblems.length > 0 ? compileProblems.join('; ') : notReady
+  const cannotCompile = compileProblems.length > 0 ? compileProblems.join('; ') : notReady ?? fileProblem
 
   return (
     <Card title="Result" size="small" style={{ marginBottom: 16 }} data-kind="result">
@@ -216,8 +216,8 @@ export default function ModelAssemblyResult({
         {!empty && openInit.length > 0 && (
           <Alert type="warning" showIcon description={`Inputs of the INIT models not connected: ${fewNames(openInit, 8)}. The model will probably not compile.`} />
         )}
-        {filesToWrite > 0 && !empty && (
-          <Alert type="warning" showIcon description={`${filesToWrite} file${filesToWrite === 1 ? '' : 's'} of the models to write: see "Files of the models".`} />
+        {fileProblem && !empty && (
+          <Alert type="error" showIcon description={`Cannot be compiled before the files of the models are written: ${fileProblem}.`} />
         )}
         {usability && !empty && <PowsyblUse usability={usability} onRename={onRename} />}
         <Space wrap>

@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Alert, Button, Card, Col, Empty, Input, Popconfirm, Row as GridRow, Select, Space, Spin, Tooltip, Typography } from 'antd'
+import { Alert, Button, Card, Col, Empty, Input, Popconfirm, Row as GridRow, Select, Space, Spin, Tag, Tooltip, Typography } from 'antd'
 import { ClearOutlined, DeleteOutlined, FileAddOutlined } from '@ant-design/icons'
 import client from '../api/client'
 import { errorDetail, retryTransient } from '../api/errors'
@@ -22,9 +22,9 @@ import ModelAssemblyResult from './ModelAssemblyResult'
 import ModelAssemblySaved from './ModelAssemblySaved'
 import { FolderBar, ModelBrowser } from './ModelAssemblyModels'
 import {
-  buildConnections, connectedPorts, openInitInputs, placeIssues, proposedInit, removeUnit, renameUnit, renameUnits, shortName, EMPTY_DRAFT, IDENTIFIER,
+  buildConnections, connectedPorts, fileNeeds, needText, openInitInputs, placeIssues, proposedInit, removeUnit, renameUnit, renameUnits, shortName, EMPTY_DRAFT, IDENTIFIER,
   type Availability, type Draft, type FolderInfo, type InitCandidate, type Issue, type ModelInfo, type ModelsResponse,
-  type PlacedIssue, type Suggestions, type Unit, type Usability,
+  type FileKind, type FileNeed, type FileStates, type PlacedIssue, type Suggestions, type Unit, type Usability,
 } from './modelAssembly'
 
 const { Text, Title } = Typography
@@ -43,9 +43,11 @@ interface UnitLineProps {
   onInit: (init: string | null) => void
   onOpenInit: () => void
   onRemove: () => void
+  needs: FileNeed[]  // files of its model and INIT model to write
+  onNeed: (need: FileNeed) => void
 }
 
-function UnitLine({ unit, others, candidates, onId, onInit, onOpenInit, onRemove }: UnitLineProps) {
+function UnitLine({ unit, others, candidates, onId, onInit, onOpenInit, onRemove, needs, onNeed }: UnitLineProps) {
   const [id, setId] = useState(unit.id)
   const problem = !IDENTIFIER.test(id) ? 'Letters, digits and _ only, starting with a letter'
     : others.includes(id) ? 'Already used' : null
@@ -69,7 +71,16 @@ function UnitLine({ unit, others, candidates, onId, onInit, onOpenInit, onRemove
         </Tooltip>
       </td>
       <td style={{ padding: '4px 12px 4px 0', verticalAlign: 'top' }}>
-        <Tooltip title={unit.model}><Text style={{ lineHeight: '24px' }}>{shortName(unit.model)}</Text></Tooltip>
+        <Space size={6}>
+          <Tooltip title={unit.model}><Text style={{ lineHeight: '24px' }}>{shortName(unit.model)}</Text></Tooltip>
+          {needs.length > 0 && (
+            <Tooltip title={<>{needs.map(n => <div key={`${n.name} ${n.kind}`}>{needText(n)}: {n.reason}</div>)}Click to write it.</>}>
+              <Tag color="red" style={{ cursor: 'pointer', marginInlineEnd: 0 }} onClick={() => onNeed(needs[0])}>
+                {needs.some(n => n.missing) ? 'file missing' : 'file to update'}
+              </Tag>
+            </Tooltip>
+          )}
+        </Space>
       </td>
       <td style={{ padding: '4px 12px 4px 0', verticalAlign: 'top' }}>
         <Select size="small" style={{ width: 300 }} allowClear showSearch placeholder="no INIT model" value={unit.init ?? undefined}
@@ -114,7 +125,10 @@ export default function ModelAssembly() {
   const [note, setNote] = useState<string | null>(null)
   const [openingXml, setOpeningXml] = useState(false)
   const [lastXml, setLastXml] = useState<string | null>(null)
-  const [filesToWrite, setFilesToWrite] = useState(0)
+  // Files of the models: their states, whether the section is open (null: when there is one to write), the one shown.
+  const [files, setFiles] = useState<{ list: FileStates[]; error: string | null }>({ list: [], error: null })
+  const [filesOpen, setFilesOpen] = useState<boolean | null>(null)
+  const [openedFile, setOpenedFile] = useState<{ name: string; kind: FileKind } | null>(null)
 
   const latest = useRef(draft)
   const pendingDraft = useRef<Draft | null>(null)
@@ -213,6 +227,15 @@ export default function ModelAssembly() {
     return () => { dropped = true; clearTimeout(timer) }
   }, [draft, units, suggested, current, wanted, library])
 
+  useEffect(() => {
+    if (!library || units.length === 0) return
+    let dropped = false
+    client.post<{ files: FileStates[] }>(`${API}/files`, { units: JSON.parse(wanted) })
+      .then(res => { if (!dropped) setFiles({ list: res.data.files, error: null }) })
+      .catch(err => { if (!dropped) setFiles({ list: [], error: errorDetail(err, 'Could not read the files of the models') }) })
+    return () => { dropped = true }
+  }, [wanted, library, reading, units.length])
+
   // Connectors of the models used, for the connections added by hand.
   const names = useMemo(() => [...new Set(units.flatMap(u => (u.init ? [u.model, u.init] : [u.model])))], [units])
   useEffect(() => {
@@ -266,6 +289,11 @@ export default function ModelAssembly() {
   const initsByUnit = useMemo(() => Object.fromEntries(
     units.flatMap(u => (u.init && infos[u.init] ? [[u.id, infos[u.init]]] : []))), [units, infos])
 
+  const needs = useMemo(() => (connected ? fileNeeds(files.list, units, connected) : []), [connected, files, units])
+  const showFiles = () => {
+    setFilesOpen(true)
+    setTimeout(() => document.getElementById('model-assembly-files')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+  }
   const issues = checked.of === wanted ? checked.issues : []
   const general = issues.filter(i => i.kind === null)
 
@@ -345,12 +373,18 @@ export default function ModelAssembly() {
                                 onId={id => update(d => renameUnit(d, unit.id, id))}
                                 onInit={init => update(d => ({ ...d, units: d.units.map(u => (u.id === unit.id ? { ...u, init } : u)) }))}
                                 onOpenInit={() => { loadCandidates(unit.model).catch(() => undefined) }}
-                                onRemove={() => update(d => removeUnit(d, unit.id))} />
+                                onRemove={() => update(d => removeUnit(d, unit.id))}
+                                needs={needs.filter(n => n.name === unit.model || n.name === unit.init)}
+                                onNeed={need => setOpenedFile({ name: need.name, kind: need.kind })} />
                             ))}
                           </tbody>
                         </table>
                       </div>
                     )}
+                  {units.length > 0 && needs.length > 0 && (
+                    <Alert type="error" showIcon action={<Button size="small" onClick={showFiles}>Show</Button>}
+                      description={<>Files of the models to write: {needs.map(needText).join(', ')}.</>} />
+                  )}
                   {units.length > 0 && general.map((issue, i) => (
                     <Alert key={i} type={issue.level} showIcon description={issue.message} />
                   ))}
@@ -360,8 +394,9 @@ export default function ModelAssembly() {
           </GridRow>
 
           {units.length > 0 && library && (
-            <ModelAssemblyFiles units={units} connected={connected} reading={reading}
-              dynawoLibrary={availability.library_dir ?? ''} onCopyLibrary={() => setCopying(true)} onCount={setFilesToWrite}
+            <ModelAssemblyFiles units={units} files={files.list} error={files.error} connected={connected}
+              open={filesOpen ?? needs.length > 0} onOpenChange={setFilesOpen} opened={openedFile} onOpened={setOpenedFile}
+              dynawoLibrary={availability.library_dir ?? ''} onCopyLibrary={() => setCopying(true)}
               onWritten={() => setReading(n => n + 1)} />
           )}
           {units.length > 0 && (
@@ -379,7 +414,7 @@ export default function ModelAssembly() {
           {library && (
             <ModelAssemblyResult draft={draft} built={built} issues={checked.of === wanted ? checked.issues : null}
               usability={checked.of === wanted ? checked.usability : null} onRename={renames => update(d => renameUnits(d, renames))}
-              openInit={built ? openInitInputs(suggested.data.init_connect, built.inits) : []} filesToWrite={filesToWrite}
+              openInit={built ? openInitInputs(suggested.data.init_connect, built.inits) : []} fileProblem={needs.length > 0 ? `${needs.map(needText).join(', ')}: see "Files of the models"` : null}
               compileProblems={availability.compile_problems} onSaved={name => { update(d => ({ ...d, saved: name })); setSaves(n => n + 1) }}
               onCompiled={() => { setReading(n => n + 1); setSaves(n => n + 1) }} />
           )}

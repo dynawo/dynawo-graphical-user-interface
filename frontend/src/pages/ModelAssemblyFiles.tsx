@@ -15,7 +15,7 @@ import client from '../api/client'
 import { errorDetail, errorStatus } from '../api/errors'
 import {
   extvarNeed, filesToWrite, isInside, mandatoryNeed, needOf, shortName, variableProblem, variablesToWrite, withNeed,
-  type EditedVariable, type ExtvarReport, type FilesResponse, type FileState, type FileStates, type MandatoryReport, type Need,
+  type EditedVariable, type ExtvarReport, type FileKind, type FilesResponse, type FileState, type FileStates, type MandatoryReport, type Need,
   type Unit,
 } from './modelAssembly'
 
@@ -40,8 +40,6 @@ const SOURCE = {
 }
 
 const TYPES = ['continuous', 'discrete', 'boolean', 'continuousArray', 'discreteArray'].map(t => ({ value: t, label: t }))
-
-type FileKind = 'extvar' | 'mandatory'
 
 interface EditorProps<T> {
   report: T
@@ -209,34 +207,24 @@ function FileModal({ name, kind, dynawoLibrary, onCopyLibrary, onClose, onWritte
 
 interface Props {
   units: Unit[]
+  files: FileStates[]
+  error: string | null
   connected: Set<string> | null  // connected "unit.variable", null while not known
-  reading: number  // asked again when it changes
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  opened: { name: string; kind: FileKind } | null  // the file shown
+  onOpened: (file: { name: string; kind: FileKind } | null) => void
   dynawoLibrary: string
   onCopyLibrary: () => void
   onWritten: () => void
-  onCount: (count: number) => void  // files to write
 }
 
 /** The .extvar and .mandatoryParam of the models of the assembly. */
-export default function ModelAssemblyFiles({ units, connected, reading, dynawoLibrary, onCopyLibrary, onWritten, onCount }: Props) {
-  const [files, setFiles] = useState<FileStates[]>([])
-  const [error, setError] = useState<string | null>(null)
+export default function ModelAssemblyFiles({
+  units, files, error, connected, open, onOpenChange, opened, onOpened, dynawoLibrary, onCopyLibrary, onWritten,
+}: Props) {
   const { token } = theme.useToken()
-  const [opened, setOpened] = useState<{ name: string; kind: FileKind } | null>(null)
-  const wanted = JSON.stringify(units)
-
-  useEffect(() => {
-    let dropped = false
-    client.post<{ files: FileStates[] }>(API, { units: JSON.parse(wanted) })
-      .then(res => { if (!dropped) { setFiles(res.data.files); setError(null) } })
-      .catch(err => { if (!dropped) setError(errorDetail(err, 'Could not read the files of the models')) })
-    return () => { dropped = true }
-  }, [wanted, reading])
-
   const count = connected ? filesToWrite(files, units, connected) : 0
-  useEffect(() => onCount(count), [count, onCount])
-  const [folded, setFolded] = useState<boolean | null>(null)  // null: open when there is a file to write
-  const open = folded === null ? count > 0 : !folded
   const cell = (file: FileStates, kind: FileKind) => {
     const state = file[kind]
     if (state === null) return null
@@ -244,16 +232,17 @@ export default function ModelAssemblyFiles({ units, connected, reading, dynawoLi
     const missing = state === 'missing' || state === 'not_needed'
     return (
       <Space size={0} wrap>
-        {need ? <Tag color="red">to write</Tag> : <Tag color={missing ? undefined : 'green'}>{missing ? 'not needed' : 'nothing to do'}</Tag>}
+        {need ? <Tag color="red">{state === 'missing' ? 'missing' : 'to update'}</Tag>
+          : <Tag color={missing ? undefined : 'green'}>{missing ? 'not needed' : 'nothing to do'}</Tag>}
         <Button size="small" type="text" icon={<EditOutlined />} aria-label={`${kind} of ${file.name}`}
-          onClick={() => setOpened({ name: file.name, kind })} />
+          onClick={() => onOpened({ name: file.name, kind })} />
         {need && <Text type="danger" style={{ fontSize: 12 }}>{need}</Text>}
       </Space>
     )
   }
   return (
-    <div data-kind="files" style={{ marginBottom: 16 }}>
-      <Collapse activeKey={open ? ['files'] : []} onChange={keys => setFolded(keys.length === 0)} items={[{
+    <div data-kind="files" id="model-assembly-files" style={{ marginBottom: 16, scrollMarginTop: 16 }}>
+      <Collapse activeKey={open ? ['files'] : []} onChange={keys => onOpenChange(keys.length > 0)} items={[{
         key: 'files',
         label: <Text strong>Files of the models</Text>,
         extra: <Text type={count ? 'danger' : 'secondary'}>{count ? `${count} to write` : 'nothing to do'}</Text>,
@@ -267,10 +256,10 @@ export default function ModelAssemblyFiles({ units, connected, reading, dynawoLi
             ]} />
           </Space>
         ),
-      }]} style={{ background: token.colorBgContainer }} />
+      }]} style={{ background: token.colorBgContainer, ...(count ? { borderColor: token.colorErrorBorder } : {}) }} />
       {opened && (
         <FileModal key={`${opened.kind} ${opened.name}`} {...opened} dynawoLibrary={dynawoLibrary} onCopyLibrary={onCopyLibrary}
-          onClose={() => setOpened(null)} onWritten={onWritten} />
+          onClose={() => onOpened(null)} onWritten={onWritten} />
       )}
     </div>
   )
