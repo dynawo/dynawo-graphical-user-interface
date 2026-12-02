@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  buildConnections, candidateGroups, changesSources, chosenFixes, extvarNeed, failureHints, filesToWrite, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  buildConnections, candidateGroups, changesSources, chosenFixes, extvarNeed, failureHints, fileNeeds, filesToWrite, needText, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
   removeUnit, renameUnit, renameUnits, savedState, searchXml, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
   type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row, type SavedModel, type SourcesPlan,
 } from './modelAssembly'
@@ -191,6 +191,12 @@ describe('files of the models', () => {
     expect(mandatoryNeed(file({ mandatory: 'different' }))).toBeNull()
     expect(mandatoryNeed(file({ mandatory: 'different', parameters: ['K'] }))).toBe('Without K')
     expect(mandatoryNeed(file({ parameters: ['a', 'b', 'c', 'd', 'e', 'f'] }))).toBe('Without a, b, c, d and 2 more')
+  })
+
+  it('are listed with what to do for them', () => {
+    const files = [file({ name: 'A.Reg', extvar: 'missing', undeclared: ['x'], mandatory: 'different', parameters: ['K'] }), file({ name: 'A.Gen' })]
+    expect(fileNeeds(files, regs, new Set(['r1.x'])).map(needText)).toEqual(['Reg.extvar missing', 'Reg.mandatoryParam to update'])
+    expect(fileNeeds(files, regs, new Set(['r1.x', 'r2.x'])).map(needText)).toEqual(['Reg.mandatoryParam to update'])
   })
 
   it('are counted when they have to be written', () => {

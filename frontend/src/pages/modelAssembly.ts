@@ -297,6 +297,25 @@ export function mandatoryNeed(file: FileStates): string | null {
   return file.parameters.length > 0 ? `Without ${fewNames(file.parameters)}` : null
 }
 
+export type FileKind = 'extvar' | 'mandatory'
+// A file a model needs written: missing, or to update.
+export interface FileNeed { name: string; kind: FileKind; missing: boolean; reason: string }
+
+/** The files the models of an assembly need written. */
+export function fileNeeds(files: FileStates[], units: Unit[], connected: Set<string>): FileNeed[] {
+  return files.flatMap(file => ([
+    ['extvar', extvarNeed(file, units, connected)], ['mandatory', mandatoryNeed(file)],
+  ] as [FileKind, string | null][]).flatMap(([kind, reason]) => (reason === null ? [] : [{
+    name: file.name, kind, reason, missing: file[kind] === 'missing',
+  }])))
+}
+
+export const needLabel = (need: FileNeed) => (need.missing ? 'missing' : 'to update')
+
+/** e.g. "MyVR.extvar missing". */
+export const needText = (need: FileNeed) =>
+  `${shortName(need.name)}.${need.kind === 'extvar' ? 'extvar' : 'mandatoryParam'} ${needLabel(need)}`
+
 /** Number of files to write. */
 export const filesToWrite = (files: FileStates[], units: Unit[], connected: Set<string>) =>
   files.reduce((n, f) => n + Number(extvarNeed(f, units, connected) !== null) + Number(mandatoryNeed(f) !== null)
