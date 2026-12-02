@@ -3,6 +3,9 @@
     "master": {
       "url": "https://github.com/dynawo/dynawo/releases/download/nightly/Dynawo_headers_v2.0.0.zip"
     },
+    "master_omc": {
+      "url": "https://github.com/dynawo/dynawo/releases/download/nightly/Dynawo_omc_gcc11_v2.0.0.zip"
+    },
     "1.8.0": {
       "url": "https://github.com/dynawo/dynawo/releases/download/nightly/Dynawo_headers_v1.8.0.zip"
     },
