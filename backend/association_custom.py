@@ -33,7 +33,9 @@ SHARED_PATH = os.path.join(os.path.expanduser("~"), ".config", "dynawo_ihm", "as
 
 _PROBE_PREFIX = "__PROBE__"
 _MISSING_PARAMETER = re.compile(r"Parameter (\S+) not found in set (\S+)")
-_INTERNAL_CATEGORY = re.compile(rf"Model {_PROBE_PREFIX}(\w+) not found for (\w+)")
+# The report line naming the model of a probe and its internal category, in any language:
+# "Model __PROBE__Load not found for BASE_LOAD", "Le modèle __PROBE__Load est introuvable pour la catégorie BASE_LOAD".
+_INTERNAL_CATEGORY = re.compile(rf"{_PROBE_PREFIX}(\w+)\b[^\n]*?\b([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)*)\b")
 
 _shared_lock = threading.Lock()
 
@@ -63,6 +65,11 @@ def _probe_element(network, element_type: dict, category: str) -> str | None:
         return wanted[0] if wanted else None
     ids = list(element_table(network, element_type)["id"])
     return ids[0] if ids else None
+
+
+def internal_categories(report: str) -> dict[str, str]:
+    """{category: PowSyBl's internal name} from the report of a probe with an unknown model."""
+    return dict(_INTERNAL_CATEGORY.findall(report))
 
 
 def probe_interfaces_in_worker(dynawo_version: str, categories: list[dict]) -> dict:
@@ -141,7 +148,7 @@ def probe_interfaces_in_worker(dynawo_version: str, categories: list[dict]) -> d
             mapping = dyn.ModelMapping()
             add(mapping, c, element, _PROBE_PREFIX + c["category"])
             report, _, _ = run(mapping, {})
-            internal.update(_INTERNAL_CATEGORY.findall(report))
+            internal.update(internal_categories(report))
 
     for c in categories:
         element = _probe_element(network, c["element_type"], c["category"])

@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<dyn:dynamicModelsArchitecture xmlns:dyn="http://www.rte-france.com/dynawo">
+  <dyn:modelicaModel id="MyGenerator">
+    <dyn:unitDynamicModel id="gen" name="Dynawo.Gen" initName="Dynawo.Gen_INIT"/>
+    <dyn:unitDynamicModel id="reg" name="Dynawo.Reg" initName="Dynawo.Reg_INIT"/>
+    <dyn:unitDynamicModel id="extra" name="Mine"/>
+    <dyn:connect id1="reg" var1="efdPu" id2="gen" var2="efdPu"/>
+    <dyn:connect id1="reg" var1="UsPu" id2="gen" var2="UStatorPu"/>
+    <dyn:initConnect id1="reg" var1="Efd0Pu" id2="gen" var2="Efd0Pu"/>
+  </dyn:modelicaModel>
+</dyn:dynamicModelsArchitecture>

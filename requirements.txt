@@ -1,4 +1,4 @@
-pypowsybl
+pypowsybl==1.17.1
 pyyaml
 pandas
 fastapi
@@ -9,3 +9,4 @@ python-jose[cryptography]
 pydantic-settings
 lxml
 h5py
+OMPython~=4.1

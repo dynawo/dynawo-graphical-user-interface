@@ -9,9 +9,11 @@
 #
 
 import json
+import logging
 import os
 import re
 import tempfile
+import threading
 import xml.etree.ElementTree as ET
 from typing import Any, Literal
 
@@ -84,7 +86,7 @@ from backend.association_rule_sets import (
     valid_name,
 )
 from backend.association_script import build_export
-from backend.desc_parser import get_lib_parameters_to_set, get_lib_symbols
+from backend.desc_parser import ddb_stamp, get_lib_parameters_to_set, get_lib_symbols
 from backend.jobs_parser import read_network_par, read_simulation_config, read_solver_info
 from backend.user_config import load_user_config
 
@@ -184,8 +186,8 @@ def _session_catalogue(session: UserSession) -> list[dict]:
     return with_custom_models(_catalogue(), _custom_models(session, numeric_version(selected[1])))
 
 
-# executable -> libraries of its ddb.
-_ddb_libraries: dict[str, set[str]] = {}
+# executable -> (stamp, libraries of its ddb).
+_ddb_libraries: dict[str, tuple[int, set[str]]] = {}
 
 
 def _availability(session: UserSession) -> tuple[str, set[str]] | None:
@@ -194,9 +196,10 @@ def _availability(session: UserSession) -> tuple[str, set[str]] | None:
     if selected is None:
         return None
     exe, version = selected
-    if exe not in _ddb_libraries:
-        _ddb_libraries[exe] = set(ddb_libraries(exe))
-    return numeric_version(version), _ddb_libraries[exe]
+    stamp = ddb_stamp(exe)
+    if exe not in _ddb_libraries or _ddb_libraries[exe][0] != stamp:
+        _ddb_libraries[exe] = (stamp, set(ddb_libraries(exe)))
+    return numeric_version(version), _ddb_libraries[exe][1]
 
 
 def _not_available(model: str, version: str) -> str:
@@ -678,9 +681,10 @@ class CustomModelRequest(BaseModel):
     shared: bool = False
 
 
-# (executable, version) -> category interfaces; (executable) -> ddb symbols.
+# (executable, version) -> category interfaces; executable -> (stamp, ddb symbols).
 _interfaces: dict[tuple[str, str], dict] = {}
-_ddb_symbols: dict[str, dict[str, tuple[list[str], list[str]]]] = {}
+_interfaces_lock = threading.Lock()
+_ddb_symbols: dict[str, tuple[int, dict[str, tuple[list[str], list[str]]]]] = {}
 
 
 def _required_dynawo(session: UserSession) -> tuple[str, str]:
@@ -691,9 +695,10 @@ def _required_dynawo(session: UserSession) -> tuple[str, str]:
 
 
 def _symbols(exe: str) -> dict[str, tuple[list[str], list[str]]]:
-    if exe not in _ddb_symbols:
-        _ddb_symbols[exe] = {lib: get_lib_symbols(exe, lib) for lib in ddb_libraries(exe)}
-    return _ddb_symbols[exe]
+    stamp = ddb_stamp(exe)
+    if exe not in _ddb_symbols or _ddb_symbols[exe][0] != stamp:
+        _ddb_symbols[exe] = (stamp, {lib: get_lib_symbols(exe, lib) for lib in ddb_libraries(exe)})
+    return _ddb_symbols[exe][1]
 
 
 def _category_interfaces(exe: str, version: str) -> dict:
@@ -739,6 +744,19 @@ def _category_interfaces(exe: str, version: str) -> dict:
         interface["automation"] = "automation" in probe
     _interfaces[(exe, version)] = interfaces
     return interfaces
+
+
+def powsybl_interfaces(session: UserSession) -> dict[str, dict]:
+    """What PowSyBl uses of a model of each category; empty when it cannot be known."""
+    selected = _selected_dynawo(session)
+    if selected is None:
+        return {}
+    try:
+        with _interfaces_lock:
+            return _category_interfaces(*selected)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("PowSyBl categories not determined: %s", exc)
+        return {}
 
 
 def _custom_candidates(session: UserSession, category: str) -> tuple[str, list[str]]:

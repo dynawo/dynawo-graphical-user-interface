@@ -21,6 +21,14 @@ def _desc_path(dynawo_exe: str, lib: str) -> str | None:
     return path if os.path.isfile(path) else None
 
 
+def ddb_stamp(dynawo_exe: str) -> int:
+    """Changes when a library is added to the ddb of a Dynawo."""
+    try:
+        return os.stat(os.path.join(os.path.dirname(dynawo_exe), "ddb")).st_mtime_ns
+    except OSError:
+        return 0
+
+
 def get_lib_symbols(dynawo_exe: str, lib: str) -> tuple[list[str], list[str]]:
     """Return (variables, parameters) declared by a library's ddb/<lib>.desc.xml.
 

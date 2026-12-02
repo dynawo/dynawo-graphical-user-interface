@@ -19,7 +19,7 @@ bootstrap_powsybl_config_dir()
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.routers import admin, auth, autoload, compatibility, curves, dynaflow_launcher, dynamic_association, dynawo_version, events, files, jobs, loadflow, network, parameters, simulation, solver
+from api.routers import admin, auth, autoload, compatibility, curves, dynaflow_launcher, dynamic_association, dynawo_version, events, files, jobs, loadflow, model_assembly, network, parameters, simulation, solver
 from api.session_store import store
 
 app = FastAPI(title="Dynawo GUI API", version="0.1.0")
@@ -28,6 +28,7 @@ app = FastAPI(title="Dynawo GUI API", version="0.1.0")
 def _eviction_loop(interval: int = 300) -> None:
     while True:
         threading.Event().wait(interval)
+        store.stop_idle_modelica(900)
         evicted = store.evict_expired()
         if evicted:
             print(f"[session] evicted {evicted} idle session(s)")
@@ -50,6 +51,7 @@ app.include_router(dynaflow_launcher.router, prefix="/api/dynaflow-launcher")
 app.include_router(dynamic_association.router, prefix="/api/dynamic-association")
 app.include_router(files.router,            prefix="/api/files")
 app.include_router(jobs.router,             prefix="/api/jobs")
+app.include_router(model_assembly.router,  prefix="/api/model-assembly")
 app.include_router(network.router,          prefix="/api/network")
 app.include_router(loadflow.router,         prefix="/api/loadflow")
 app.include_router(curves.router,           prefix="/api/curves")
@@ -62,6 +64,8 @@ app.include_router(solver.router,           prefix="/api/solver")
 
 @app.on_event("shutdown")
 def _shutdown_pypowsybl_pool():
+    store.stop_idle_modelica(-1)
+    store.cancel_compilations()
     # wait=True: blocks until worker processes have actually exited, not just
     # been signalled to. Needed for two things to complete before this
     # process itself exits: (1) closing the semaphores their internal work

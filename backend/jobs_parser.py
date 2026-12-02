@@ -121,6 +121,11 @@ def job_relative(jobs_file: str, ref: str) -> str:
     return os.path.normpath(os.path.join(os.path.dirname(jobs_file), ref))
 
 
+def job_reference(jobs_file: str, name: str) -> str:
+    """The path a jobs file gives for a session file: the reverse of job_relative."""
+    return os.path.relpath(name, os.path.dirname(jobs_file) or ".")
+
+
 def find_final_state_iidm(working_dir: str, output_dir: str) -> str | None:
     """Return the absolute path to the final-state IIDM file, or None.
 

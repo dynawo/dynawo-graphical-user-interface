@@ -14,13 +14,14 @@
 interface ApiError {
   response?: {
     status?: number
-    data?: { detail?: string }
+    data?: { detail?: string | { message?: string } }
   }
 }
 
 export function errorDetail(err: unknown, fallback: string): string {
   const detail = (err as ApiError)?.response?.data?.detail
-  return typeof detail === 'string' ? detail : fallback
+  const message = typeof detail === 'object' ? detail?.message : detail
+  return typeof message === 'string' ? message : fallback
 }
 
 export function errorStatus(err: unknown): number | undefined {
