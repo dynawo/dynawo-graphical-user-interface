@@ -107,6 +107,8 @@ pages in workflow order:
   \item \textbf{Network View} --- explore the grid topology
   \item \textbf{Load Flow / DynaFlow} --- run a steady-state load flow
     (OpenLoadFlow or DynaFlow) and optionally an N-1 security analysis
+  \item \textbf{Model Assembly} --- combine several Modelica models into a
+    new preassembled model, and compile it with the selected Dynawo
   \item \textbf{Dynamic Association} --- put dynamic models on the network
     elements with rules, and generate the Dynawo job with PowSyBl
   \item \textbf{Simulation Settings} --- edit the job: time window, solver,
@@ -138,12 +140,17 @@ For a native installation on Linux or macOS:
     pre-built release)
   \item A working Dynawo installation, \emph{or} use the built-in download
     feature on the \textbf{Dynawo Version} page (Section~\ref{sec:dynawoversion})
+  \item For \textbf{Model Assembly} only: a Dynawo 2.0.0 or later that includes
+    OpenModelica (\code{master\_omc}), and \code{g++}, \code{cmake} and
+    \code{python3} to compile (Section~\ref{sec:modelassemblyprereq})
 \end{itemize}
 
 For the Docker installation (Section~\ref{sec:dockerquickstart}) none of the
 above is required: Python, Node, Dynawo and DynaFlow Launcher are all contained
 in the image, and Docker is the only thing to install. This is the recommended
-route on Windows, where Dynawo's Linux binaries cannot run directly.
+route on Windows, where Dynawo's Linux binaries cannot run directly. The
+\textbf{Model Assembly} page is not available there yet: the image has neither
+OpenModelica nor a compiler.
 
 \subsection{Quick start (Linux/macOS)}
 \label{sec:quickstart}
@@ -758,7 +765,351 @@ A separate row at the top shows the pre-contingency (N) state with the same
 fields.
 
 % ═════════════════════════════════════════════════════════════════════════════
-\section{Page 5 --- Dynamic Association}
+\section{Page 5 --- Model Assembly}
+\label{sec:modelassembly}
+
+This page makes a \textbf{new preassembled model}: several Modelica models
+(\code{.mo}) combined into one, such as a generator with its voltage regulator
+and its governor. It writes the assembly (the \code{.xml} Dynawo calls a
+preassembled model), compiles it with the selected Dynawo and adds the result
+to that Dynawo's models. The new model can then be used like any model shipped
+with Dynawo: in a \ftype{dyd}, in \textbf{Dynamic Association}, \textbf{Edit
+Parameters}, \textbf{Edit Curves}, \textbf{Events}\ldots
+
+The models combined come from the Modelica library of the selected Dynawo, or
+are your own, written outside the GUI (for instance in OMEdit). The GUI never
+edits a \code{.mo} file.
+
+\subsection{Before you start}
+\label{sec:modelassemblyprereq}
+
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{A Dynawo 2.0.0 or later that includes OpenModelica.} On the
+    \textbf{Dynawo Version} page, download and use \code{master\_omc} (the
+    plain \code{master} has no OpenModelica). Earlier versions are not
+    supported: the page says so and stays empty.
+  \item \textbf{To compile}: \code{g++}, \code{cmake} and \code{python3} on the
+    machine, and no space in the path of the Dynawo folder. Without them the
+    page can still read and combine models, but not compile them; it says
+    what is missing.
+  \item \textbf{Linux only for now}: the Docker image has neither OpenModelica
+    nor a compiler.
+\end{itemize}
+
+The page reads the models with the OpenModelica of the selected Dynawo. The
+first reading takes a few seconds; the first model added takes about
+3\,s more while the GUI learns what PowSyBl expects of each model category.
+
+\subsection{The page, from top to bottom}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}>{\bfseries}lX@{}}
+\toprule
+Modelica folder & Where the models are read from. \\
+Saved models & Your saved assemblies (folded): open, delete. \\
+Models & The models that can be added: tree by package, search. \\
+Assembly & Name of the new model; the models in it, their id and INIT model. \\
+Files of the models & The \code{.extvar} and \code{.mandatoryParam} of each
+  model (folded when nothing is to do). \\
+Connections between the models & What each input of each model is connected to. \\
+Connections between the INIT models & The same for the INIT models. \\
+Parameters to give & What the \ftype{par} of a case will have to give
+  (information only). \\
+Result & Checks, \textbf{Save}, \textbf{Compile}, \textbf{Add to the Dynawo
+  sources}, preview of the \code{.xml}. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Everything you do is kept in the session: leaving the page and coming back
+gives the assembly back as you left it.
+
+\subsection{Trying it: a generator with two controllers}
+\label{sec:modelassemblyexample}
+
+This example builds again a model shipped with Dynawo,
+\code{GeneratorSynchronousFourWindings\allowbreak GovCt2St4b}, so the result can be
+compared with it.
+
+\begin{enumerate}[leftmargin=2em]
+  \item Select \code{master\_omc} on \textbf{Dynawo Version}, then open
+    \textbf{Model Assembly}. The Modelica folder is the library of that
+    Dynawo.
+  \item In \textbf{Models}, search \code{GeneratorSynchronous OmegaRef} and
+    click \textbf{+} next to \code{GeneratorSynchronous}; then search and add
+    \code{St4b} and \code{GovCt2}.
+  \item In \textbf{Assembly}, each model got an id (\code{generator},
+    \code{st4b}, \code{govCt2}) and an INIT model. Change the INIT model of the
+    generator to \code{GeneratorSynchronousExt4W\_INIT} (the shipped model uses
+    it). Give the assembly a name of your own, e.g.\ \code{MyGenerator}.
+  \item Look at \textbf{Connections between the models}: every input has a
+    proposed source (green \emph{proposed} tag), e.g.\ \code{st4b.UsPu}
+    $\leftarrow$ \code{generator.UStatorPu}. \code{generator.omegaRefPu} stays
+    \emph{to connect in the .dyd}: it is connected in each case, not in the
+    model. Do the same check on \textbf{Connections between the INIT models}.
+  \item In \textbf{Result}, the page says \emph{Dynamic Association will be
+    able to use it, as SynchronousGenerator}. Click \textbf{Compile}: it saves
+    the assembly, then compiles it (20\,s to a minute). At the end it says
+    where the model was added, and that a \ftype{dyd} uses it with
+    \code{lib="MyGenerator"}.
+  \item The model is now in the \code{ddb} of the selected Dynawo. On
+    \textbf{Dynamic Association}, \textbf{Add a model\ldots} offers it under
+    \emph{SynchronousGenerator} (Section~\ref{sec:modelassemblyuse}).
+\end{enumerate}
+
+Opening the shipped \code{.xml} directly gives the same assembly
+(\textbf{Open an .xml\ldots}, Section~\ref{sec:modelassemblyassembly}).
+
+\subsection{Modelica folder}
+
+By default the page reads the Modelica library of the selected Dynawo
+(\code{<dynawo>/ddb/Dynawo}). \textbf{Choose\ldots} reads another folder:
+
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{a folder of your own models} (files \code{.mo}, or packages
+    with a \code{package.mo}): its models are added to the library of the
+    Dynawo. This is the usual case for a model written in OMEdit;
+  \item \textbf{another Dynawo library} (a folder holding \code{Dynawo/package.mo},
+    or a folder inside one): it is read \emph{instead of} the library of the
+    Dynawo, e.g.\ a copy you modify, or the library of your Dynawo sources.
+\end{itemize}
+
+\textbf{Library of the Dynawo} goes back to the default. \textbf{Reload} reads
+the files again after you changed them in OMEdit: connections to variables that
+no longer exist are then listed, with \textbf{Forget them}. Files that cannot
+be read are listed with the line and the reason (a syntax error in one file of
+your folder does not prevent reading the others).
+
+\begin{warnbox}
+Changing a file inside the library of the Dynawo (\code{<dynawo>/ddb/Dynawo})
+is lost when that Dynawo is installed again, and every later assembly uses the
+changed file. \textbf{Make a copy to work on\ldots} copies the library to a
+folder of your choice and reads the copy. Changing a model of the library does
+not change the models already compiled in that Dynawo.
+\end{warnbox}
+
+\subsection{Models and Assembly}
+\label{sec:modelassemblyassembly}
+
+\textbf{Models} lists the models that can be combined: the library is shown
+by package; examples, base and partial classes, connectors and INIT models are
+not offered. The search looks in names and descriptions. \textbf{+} adds a
+model to the assembly; a model can be added several times.
+
+In \textbf{Assembly}, each model added gets:
+
+\begin{description}[leftmargin=2em]
+  \item[\textbf{An id}] The name of that model inside the assembly; every
+    variable of the compiled model is named \code{<id>\_<variable>} (e.g.\
+    \code{generator\_omegaPu}). The id proposed is the one PowSyBl expects
+    when there is one (\code{generator}, \code{load}, \code{hvdc}\ldots),
+    otherwise the model's name. It can be changed (letters, digits and
+    \code{\_}).
+  \item[\textbf{An INIT model}] The model computing its initial values. The
+    proposals come first: the one following the naming convention
+    (\code{X\_INIT}), then those computing most of its parameters without
+    value; each says how many it computes and how many inputs it has. A
+    model can have no INIT model.
+\end{description}
+
+A red \textbf{file missing} (or \textbf{file to update}) tag next to a model
+means one of its files has to be written first: click it
+(Section~\ref{sec:modelassemblyfiles}). The alert under the table lists them,
+with \textbf{Show}.
+
+\textbf{Open an .xml\ldots} starts from an existing assembly: choose a file,
+or a folder, which then lists all the assemblies its files hold, with a search
+(e.g.\ the \code{PreassembledModels} folder of the Dynawo sources). The folder
+is remembered and the last one opened is marked, to correct a wrong choice.
+The connections are those of the file. If its name is already a model of the
+Dynawo, \code{\_2} is added: the original is never replaced. What the page
+cannot keep from the file (macro connections with an index, some options, file
+references) is listed. \textbf{New} empties the assembly.
+
+\subsection{Files of the models}
+\label{sec:modelassemblyfiles}
+
+Next to each \code{X.mo}, Dynawo uses two files when compiling:
+
+\begin{description}[leftmargin=2em]
+  \item[\code{X.extvar}] The variables whose equation is outside the model:
+    inputs and terminals. Each is \emph{to connect} (in the assembly or in
+    the \ftype{dyd}), \emph{optional}, or has a \emph{default value}. A
+    model whose inputs are all connected in the assembly needs none.
+  \item[\code{X.mandatoryParam}] The parameters without value, which the
+    \ftype{par} (or the INIT model) must give. \textbf{Without it, such a
+    parameter is silently 0.}
+\end{description}
+
+The models of the Dynawo library already have theirs: for them there is
+usually nothing to do. For your own models, the section opens by itself and
+says what is \emph{missing} or \emph{to update}, and why. The pencil opens the
+file:
+
+\begin{itemize}[leftmargin=2em]
+  \item \code{.extvar}: the inputs and terminals are proposed (those of the
+    model it extends as that one declares them). Untick a variable whose
+    equation is in the model; choose \emph{to connect}, \emph{optional} or
+    \emph{default value} for the others.
+  \item \code{.mandatoryParam}: computed from the model, nothing to fill.
+\end{itemize}
+
+A file is written only when you click \textbf{Create the file} / \textbf{Write
+the file}, next to the \code{.mo}. A file changed meanwhile is not
+overwritten. Replacing a file of the Dynawo itself asks for confirmation
+(no backup is kept). \textbf{Compile} stays disabled while a file has to be
+written.
+
+\subsection{Connections}
+\label{sec:modelassemblyconnections}
+
+\textbf{Connections between the models} lists, model by model, the inputs of
+each model, with their description. On each line:
+
+\begin{itemize}[leftmargin=2em]
+  \item $\leftarrow$: the value of this input comes from the variable chosen on
+    the right ($\leftrightarrow$ for a terminal joined to another);
+  \item the list proposes the possible sources, grouped by why they are
+    offered (same name, similar name or description, same quantity, same
+    type), each with its description. \emph{not connected here} leaves it to
+    the \ftype{dyd};
+  \item the tag says what happens:
+\end{itemize}
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Tag & Meaning \\
+\midrule
+\emph{proposed} & connected as the page proposes \\
+undo arrow & you changed it: back to the proposal \\
+\emph{to connect in the .dyd} & left open: each case connects it \\
+\emph{optional}, \emph{default value} & may stay unconnected (its \code{.extvar} says so) \\
+\emph{no .extvar}, \emph{not in the .extvar} & left open, but its model does not declare it \\
+\emph{not connected} (INIT) & an INIT input with no value: the compilation will fail \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Optional inputs, inputs with a default value and terminals are folded at the
+bottom. \textbf{Add a connection by hand} joins any two variables of the same
+type, e.g.\ two outputs of INIT models (\code{Efd0PuLF} of a regulator with
+\code{Efd0Pu} of the generator), which the page never proposes. Errors (two
+outputs connected, types that differ\ldots) are shown on the line.
+
+\textbf{Connections between the INIT models} works the same way, with the INIT
+model of each model. Every input of an INIT model must be connected.
+
+\subsection{Parameters to give}
+
+The parameters a \ftype{par} using the model will have to give, by model, as
+they will be named in it (\code{<id>\_<parameter>}), with their type and
+description; those only the INIT model needs are marked. Nothing is filled
+here: values belong to a case.
+
+\subsection{Result: save, compile, add to the sources}
+
+\begin{description}[leftmargin=2em]
+  \item[Checks] The errors to fix, the INIT inputs left unconnected, the files
+    to write. \emph{Dynamic Association will be able to use it, as \ldots}
+    tells whether PowSyBl can use the model; when an id is the only thing
+    missing (e.g.\ \code{generatorSynchronous} instead of \code{generator}),
+    \textbf{Rename} fixes it. A model PowSyBl cannot use still works in a
+    \ftype{dyd} written by hand.
+  \item[\textbf{Save}] Keeps the assembly, even unfinished, in
+    \code{\textasciitilde/.config/dynawo\_ihm/assembled\_models/<name>/}.
+  \item[\textbf{Compile}] Saves, then compiles with the selected Dynawo: the
+    stage (preparing, Modelica to C++, C++ compilation, description, adding)
+    and the time are shown; \textbf{Cancel} stops it. It takes 20\,s to a
+    minute for a generator with its controllers. On success the model
+    (\code{.so}, \code{.desc.xml}, \code{.extvar}) is added to the \code{ddb}
+    of the Dynawo, and your own \code{.mo} files are kept with the saved
+    assembly. On failure, the stage, the errors with file and line, and a hint
+    for the usual \emph{Too few equations} (an input or INIT input left with no
+    value); nothing is added. \textbf{Log} shows Dynawo's full log.
+  \item[Name] A name of a model shipped with Dynawo is refused. A name already
+    added by the GUI is replaced after confirmation.
+  \item[\textbf{Add to the Dynawo sources\ldots}] \mbox{}\\ For a model to be built with
+    Dynawo itself: choose your Dynawo source folder (any folder in it). The
+    window shows the new \code{PreassembledModels/<name>.xml} (with the
+    licence header and an optional description) and the line added to
+    \code{PreassembledModels/CMakeLists.txt}. For the models it uses, it
+    lists what is missing in the sources, and proposes the lines missing in
+    their \code{CMakeLists.txt} and \code{package.order} (ticked, can be
+    unticked). Nothing is written before you confirm; no git command is run:
+    review and commit yourself. Copying your own \code{.mo} into the sources
+    is left to you.
+  \item[Preview of the .xml] The assembly as written, to copy or download.
+\end{description}
+
+\subsection{Saved models}
+
+\textbf{Saved models} lists your assemblies, with their state for the selected
+Dynawo: \emph{compiled}, \emph{changed since} (the assembly or one of your
+\code{.mo}), \emph{not in this Dynawo} (compiled with another one), \emph{not
+compiled}. \textbf{Open} brings back the assembly, its connections exactly as
+saved, and its Modelica folder (if that folder is gone, the \code{.mo} kept at
+the last compilation are read instead). To compile again: \textbf{Open}, then
+\textbf{Compile}. \textbf{Delete} removes the saved assembly and, when ticked,
+the compiled model from the Dynawo.
+
+\subsection{Using the new model}
+\label{sec:modelassemblyuse}
+
+\begin{itemize}[leftmargin=2em]
+  \item In a \ftype{dyd}, with the parameters of \textbf{Parameters to give} in
+    the \ftype{par}:
+\begin{lstlisting}
+<dyn:blackBoxModel id="GEN1" lib="MyGenerator" parFile="case.par"
+                   parId="GEN1" staticId="GEN1"/>
+\end{lstlisting}
+  \item In \textbf{Dynamic Association}: \textbf{Add a model\ldots}, choose its
+    category (e.g.\ \emph{SynchronousGenerator}) and the model. With
+    Dynawo~2.0.0, upgrade the generated job before running it
+    (Section~\ref{sec:compatibility}).
+  \item \textbf{Edit Parameters}, \textbf{Edit Curves} and \textbf{Events} see
+    it as any other model.
+\end{itemize}
+
+\subsection{Where things are written}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+What & Where \\
+\midrule
+Saved assemblies & \code{\textasciitilde/.config/dynawo\_ihm/assembled\_models/<name>/}:
+  \code{<name>.xml}, \code{model.json}, \code{sources/} \\
+Compiled models & \code{<dynawo>/ddb/<name>.so}, \code{.desc.xml},
+  \code{.extvar}; the list of models added by the GUI is
+  \code{<dynawo>/ddb/dynawo\_gui\_models.json} \\
+\code{.extvar}, \code{.mandatoryParam} & next to the \code{.mo} of the model,
+  only when you write them \\
+Dynawo sources & only with \textbf{Add to the Dynawo sources}, after
+  confirmation \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Installing a Dynawo again removes the models added to it: compile them again
+from \textbf{Saved models}.
+
+\subsection{Testing it and reporting a problem}
+
+A first test: the example of Section~\ref{sec:modelassemblyexample}, then the
+same with one of your own models (a \code{.mo} extending a library model, in
+a folder of yours). When something goes wrong, please give:
+
+\begin{itemize}[leftmargin=2em]
+  \item the Dynawo selected and the Modelica folder read;
+  \item the \code{.xml} (\textbf{Preview of the .xml}, \textbf{Download});
+  \item for a compilation, the stage and the errors shown, and the
+    \textbf{Log};
+  \item your own \code{.mo}, \code{.extvar} and \code{.mandatoryParam} if any.
+\end{itemize}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Page 6 --- Dynamic Association}
 \label{sec:dynassoc}
 
 This page builds the dynamic models of a case from its network: rules put a
@@ -918,7 +1269,7 @@ it. Each run is kept in \code{runs/} of the folder. The main options:
 The folder path must not contain spaces.
 
 % ═════════════════════════════════════════════════════════════════════════════
-\section{Page 6 --- Simulation Settings}
+\section{Page 7 --- Simulation Settings}
 \label{sec:simsettings}
 
 Edits the \ftype{jobs} file: the time window, the solver, the network and
@@ -1009,7 +1360,7 @@ page, but the upload and the other pages that write the \ftype{jobs} file
 \end{notebox}
 
 % ═════════════════════════════════════════════════════════════════════════════
-\section{Page 7 --- Edit Dynamic Models Parameters}
+\section{Page 8 --- Edit Dynamic Models Parameters}
 \label{sec:editparams}
 
 Requires a \ftype{dyd} file and at least one \ftype{par} file.
@@ -1081,7 +1432,7 @@ disappears as soon as the file matches the original --- regardless of log state.
 \end{notebox}
 
 % ═════════════════════════════════════════════════════════════════════════════
-\section{Page 8 --- Edit Solver Parameters}
+\section{Page 9 --- Edit Solver Parameters}
 
 Targets the solver defined in the \code{<solver>} element of the \ftype{jobs}
 file; with several jobs in the session, choose it in \textbf{Job}. The
@@ -1093,7 +1444,7 @@ The solver uses a separate change log from the dynamic-model parameters, so
 both logs can be managed independently.
 
 % ═════════════════════════════════════════════════════════════════════════════
-\section{Page 9 --- Edit Curves}
+\section{Page 10 --- Edit Curves}
 \label{sec:editcurves}
 
 This page manages the \ftype{crv} file that tells Dynawo which model output
@@ -1192,7 +1543,7 @@ Clicking it overwrites the file with the originally uploaded bytes and clears
 the change log.
 
 % ═════════════════════════════════════════════════════════════════════════════
-\section{Page 10 --- Events}
+\section{Page 11 --- Events}
 \label{sec:events}
 
 This page builds the events of a study as a \ftype{dyd} file with its
@@ -1352,7 +1703,7 @@ the event one. Write \code{switchOff2}.
 \end{warnbox}
 
 % ═════════════════════════════════════════════════════════════════════════════
-\section{Page 11 --- Run Simulation}
+\section{Page 12 --- Run Simulation}
 \label{sec:runsim}
 
 Requires a \ftype{jobs} file and a configured Dynawo executable.
@@ -1473,7 +1824,7 @@ hover label lists every trace of the plot under the cursor at that time step.
 The chart grows taller as plots are added.
 
 % ═════════════════════════════════════════════════════════════════════════════
-\section{Page 12 --- About}
+\section{Page 13 --- About}
 
 A one-page overview of the GUI: what each page does, in workflow order (the
 order of Section~\ref{sec:workflow}), the two ways to start a study --- from
@@ -1497,13 +1848,16 @@ an existing Dynawo case, or from a network alone, whose dynamic models
     (Section~\ref{sec:dynaflowlauncher}). The result \ftype{xiidm} appears
     automatically in the \textbf{Network View} final-state picker. Skip this
     step if the uploaded case already includes a converged network state.
+  \item \textbf{Model Assembly} (\emph{optional}) --- when the case needs a model
+    that Dynawo does not have yet, combine Modelica models into a new one and
+    compile it (Section~\ref{sec:modelassembly}).
   \item \textbf{Dynamic Association} (\emph{optional}) --- when the case has
     no dynamic models yet (only an \ftype{iidm}), define rules and click
     \textbf{Generate}; fill the parameter sets it lists in \textbf{Edit
     Parameters} and \textbf{Edit Solver Parameters}
     (Section~\ref{sec:dynassoc}).
   \item \textbf{Edit Curves} --- define which variables to export. If the
-    uploaded case already includes a \ftype{crv} file, skip to step~6.
+    uploaded case already includes a \ftype{crv} file, skip to step~7.
     Otherwise click \textbf{Create}, then select the desired variables using
     the catalogue picker or the \textbf{Select all variables} button, and
     click \textbf{Apply changes} (Section~\ref{sec:editcurves}).
@@ -1522,7 +1876,7 @@ an existing Dynawo case, or from a network alone, whose dynamic models
     parameters.
   \item \textbf{Run Simulation} --- run a second simulation (\emph{Run~2}).
   \item Compare curves for both runs. Rename runs to meaningful labels.
-  \item Repeat steps~9--11 as needed.
+  \item Repeat steps~10--12 as needed.
 \end{enumerate}
 
 % ═════════════════════════════════════════════════════════════════════════════
@@ -1694,6 +2048,21 @@ The same tests run on GitHub on every push. A pull request towards
     selected in the contingency list before clicking \textbf{Run security
     analysis}. Results are per-contingency; the pre-contingency N row always
     appears first.
+  \item[Model Assembly: \emph{needs Dynawo 2.0.0 or later}] The selected Dynawo
+    is older, or has no OpenModelica: select \code{master\_omc}
+    (Section~\ref{sec:modelassemblyprereq}).
+  \item[Model Assembly: a model \emph{cannot be read}] It is not in the Modelica
+    folder read: choose the folder of your own models, or click \textbf{Reload}
+    after changing a file.
+  \item[Model Assembly: Compile is disabled] Its tooltip gives the reason: an
+    error of the assembly, a file of a model to write
+    (Section~\ref{sec:modelassemblyfiles}), or a tool missing to compile.
+  \item[Model Assembly: \emph{Too few equations}] An input, or an input of an
+    INIT model, has no value: connect it, or declare it in the \code{.extvar}
+    of its model.
+  \item[Model Assembly: the new model is not offered by Dynamic Association]
+    PowSyBl finds a model by the names of its variables: use the id it expects
+    (\textbf{Rename} in \textbf{Result}), and compile again.
   \item[Load flow / DynaFlow parameters reset on navigation] Parameters are
     saved to \code{sessionStorage} and restored on return. If they still reset,
     the browser's session storage may be disabled or over its quota.
