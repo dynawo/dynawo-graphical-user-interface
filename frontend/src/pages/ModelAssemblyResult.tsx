@@ -10,9 +10,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Card, Collapse, Modal, Space, Steps, Tooltip, Typography } from 'antd'
-import { BuildOutlined, CopyOutlined, DownloadOutlined, FileTextOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons'
+import { BranchesOutlined, BuildOutlined, CopyOutlined, DownloadOutlined, FileTextOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons'
 import client from '../api/client'
 import { errorDetail, errorStatus } from '../api/errors'
+import ModelAssemblySources from './ModelAssemblySources'
 import {
   failureHints, fewNames, STAGE_LABEL, type Built, type Compilation, type Draft, type PlacedIssue, type Usability,
 } from './modelAssembly'
@@ -109,6 +110,7 @@ export default function ModelAssemblyResult({
   const [replacing, setReplacing] = useState<{ action: 'save' | 'compile'; reason: string } | null>(null)
   const [preview, setPreview] = useState<{ of: string; xml: string | null; error: string | null } | null>(null)
   const [showPreview, setShowPreview] = useState(false)
+  const [sources, setSources] = useState(false)
   const compiled = useRef(onCompiled)
   useEffect(() => { compiled.current = onCompiled })
 
@@ -228,6 +230,9 @@ export default function ModelAssemblyResult({
               Compile
             </Button>
           </Tooltip>
+          <Tooltip title={notReady ?? 'Adds the .xml, and its line in the CMakeLists, to a Dynawo source tree'}>
+            <Button icon={<BranchesOutlined />} disabled={notReady !== null} onClick={() => setSources(true)}>Add to the Dynawo sources…</Button>
+          </Tooltip>
           <Text type="secondary">
             Compiling saves the assembly and takes a short while: 20 s to 1 minute for a generator with its controllers, more for bigger models.
           </Text>
@@ -252,6 +257,7 @@ export default function ModelAssemblyResult({
               ),
         }]} />
       </Space>
+      {sources && body && <ModelAssemblySources assembly={wanted} name={draft.name} onClose={() => setSources(false)} />}
       <Modal title="Replace the model?" open={replacing !== null} okText="Replace" okButtonProps={{ danger: true }}
         onOk={() => replacing && send(replacing.action, true)} onCancel={() => setReplacing(null)}>
         {replacing?.reason}. {replacing?.action === 'save'

@@ -382,3 +382,23 @@ export function savedState(model: SavedModel): { label: string; color?: string; 
     default: return { label: 'not compiled', help: 'Saved, never compiled' }
   }
 }
+
+// ── Dynawo sources ───────────────────────────────────────────────────────────
+
+export interface SourceLine { text: string; added: boolean }
+// fix: the line that can be added for it, shown with those around it.
+export interface SourceIssue { message: string; fix: { id: string; path: string; lines: SourceLine[] } | null }
+export interface SourcesPlan {
+  modelica: string; version: string | null
+  xml_path: string; xml: string; xml_state: 'new' | 'same' | 'different'
+  cmake_path: string; cmake: SourceLine[]  // empty when already listed
+  token: string; issues: SourceIssue[]
+}
+
+/** Lines that can be added for the models, by id, but those refused. */
+export const chosenFixes = (plan: SourcesPlan, refused: Set<string>): string[] =>
+  plan.issues.flatMap(i => (i.fix && !refused.has(i.fix.id) ? [i.fix.id] : []))
+
+/** Whether a plan changes something. */
+export const changesSources = (plan: SourcesPlan, refused: Set<string>) =>
+  plan.xml_state !== 'same' || plan.cmake.length > 0 || chosenFixes(plan, refused).length > 0
