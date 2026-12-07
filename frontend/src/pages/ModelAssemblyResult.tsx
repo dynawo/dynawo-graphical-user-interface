@@ -32,7 +32,8 @@ interface Props {
   openInit: string[]
   fileProblem: string | null  // files of the models to write first
   compileProblems: string[]
-  dynawoSources: string | null  // those the selected Dynawo was built from
+  dynawoSources: string | null  // those of the selected Dynawo
+  onSourcesClosed: () => void  // the sources may have been chosen
   onSaved: (name: string) => void
   onCompiled: () => void
 }
@@ -101,7 +102,7 @@ function PowsyblUse({ usability, onRename }: { usability: Usability; onRename: (
 
 /** Preview, save and compilation of the assembly. */
 export default function ModelAssemblyResult({
-  draft, built, issues, usability, onRename, openInit, fileProblem, compileProblems, dynawoSources, onSaved, onCompiled,
+  draft, built, issues, usability, onRename, openInit, fileProblem, compileProblems, dynawoSources, onSourcesClosed, onSaved, onCompiled,
 }: Props) {
   const [compilation, setCompilation] = useState<Compilation | null>(null)
   const [starting, setStarting] = useState(false)
@@ -258,7 +259,8 @@ export default function ModelAssemblyResult({
               ),
         }]} />
       </Space>
-      {sources && body && <ModelAssemblySources assembly={wanted} name={draft.name} built={dynawoSources} onClose={() => setSources(false)} />}
+      {sources && body && <ModelAssemblySources assembly={wanted} name={draft.name} built={dynawoSources}
+        onClose={() => { setSources(false); onSourcesClosed() }} />}
       <Modal title="Replace the model?" open={replacing !== null} okText="Replace" okButtonProps={{ danger: true }}
         onOk={() => replacing && send(replacing.action, true)} onCancel={() => setReplacing(null)}>
         {replacing?.reason}. {replacing?.action === 'save'

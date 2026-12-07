@@ -17,8 +17,10 @@ export interface ModelsResponse extends FolderInfo { models: ModelEntry[]; inits
 export interface Availability {
   library_dir: string | null; can_read: boolean; can_compile: boolean
   read_problems: string[]; compile_problems: string[]
-  sources: string | null  // Modelica folder of the sources the Dynawo was built from
+  // Modelica folder of the Dynawo sources chosen for it, or (built) of those it was built from.
+  sources: DynawoSources | null
 }
+export interface DynawoSources { modelica: string; built: boolean }
 
 export interface Unit { id: string; model: string; init: string | null }
 export interface Connection { id1: string; var1: string; id2: string; var2: string }
@@ -412,19 +414,59 @@ export function savedState(model: SavedModel): { label: string; color?: string; 
 // ── Dynawo sources ───────────────────────────────────────────────────────────
 
 export interface SourceLine { text: string; added: boolean }
-// fix: the line that can be added for it, shown with those around it.
-export interface SourceIssue { message: string; fix: { id: string; path: string; lines: SourceLine[] } | null }
+// fix: the line that can be added for it, shown with those around it; needs: the copy writing the file it names.
+export interface SourceIssue {
+  message: string; fix: { id: string; path: string; lines: SourceLine[]; needs?: string | null } | null
+}
+export type SourceState = 'new' | 'same' | 'different'
+// Files of a model copied into the sources; name: null until its package is chosen. reason: own, a model of
+// yours; page, a file written on the page; missing, not in the sources; differs, another version or changed by
+// hand. proposed: made unless refused. diff: changes to the file of the sources.
+export interface SourceCopy {
+  id: string; model: string; name: string | null; package: string | null; state: SourceState
+  reason: 'own' | 'page' | 'missing' | 'differs'; proposed: boolean
+  files: { source: string; target: string; state: SourceState; content: string; diff: string }[]
+}
 export interface SourcesPlan {
-  modelica: string; version: string | null
-  xml_path: string; xml: string; xml_state: 'new' | 'same' | 'different'
+  modelica: string; version: string | null; dynawo_version: string | null
+  xml_path: string; xml: string; xml_state: SourceState
   cmake_path: string; cmake: SourceLine[]  // empty when already listed
   token: string; issues: SourceIssue[]
+  copies: SourceCopy[]; packages: string[]  // packages: those an own model can go to
+  repository: string | null  // top of the git clone
 }
 
-/** Lines that can be added for the models, by id, but those refused. */
-export const chosenFixes = (plan: SourcesPlan, refused: Set<string>): string[] =>
-  plan.issues.flatMap(i => (i.fix && !refused.has(i.fix.id) ? [i.fix.id] : []))
+/** Copies of own models made, by id: those not refused, with a package. */
+export const chosenCopies = (plan: SourcesPlan, refused: Set<string>): string[] =>
+  plan.copies.flatMap(c => (c.name !== null && !refused.has(c.id) ? [c.id] : []))
+
+/** Lines that can be added for the models, by id, but those refused or whose copy is not made. */
+export const chosenFixes = (plan: SourcesPlan, refused: Set<string>): string[] => {
+  const copies = new Set(chosenCopies(plan, refused))
+  return plan.issues.flatMap(i => (i.fix && !refused.has(i.fix.id) && (!i.fix.needs || copies.has(i.fix.needs))
+    ? [i.fix.id] : []))
+}
 
 /** Whether a plan changes something. */
 export const changesSources = (plan: SourcesPlan, refused: Set<string>) =>
   plan.xml_state !== 'same' || plan.cmake.length > 0 || chosenFixes(plan, refused).length > 0
+  || chosenCopies(plan, refused).length > 0
+
+/** Git commands to commit and push the files written, from the top of the clone, with a branch named after
+ * the Dynawo issue, as Dynawo asks. `fork`: the GitHub login whose fork is pushed to; null for dynawo/dynawo. */
+export function gitCommands(repository: string, written: string[], name: string, issue: string,
+  fork: string | null = null): string {
+  const relative = written.map(f => (f.startsWith(`${repository}/`) ? f.slice(repository.length + 1) : f))
+  const quote = (path: string) => (/^[\w./-]+$/.test(path) ? path : `'${path.replace(/'/g, "'\\''")}'`)
+  const number = /^\d+$/.test(issue) ? issue : 'NUMBER'
+  const branch = `${number}_add_${name}`
+  const login = fork && /^[\w-]+$/.test(fork) ? fork : 'YOUR_LOGIN'
+  return [
+    `cd ${quote(repository)}`,
+    `git checkout -b ${branch}`,
+    `git add ${relative.map(quote).join(' ')}`,
+    `git commit -m "Add the preassembled model ${name}"`,
+    ...(fork === null ? [`git push -u origin ${branch}`]
+      : [`git remote add fork https://github.com/${login}/dynawo.git`, `git push -u fork ${branch}`]),
+  ].join('\n')
+}

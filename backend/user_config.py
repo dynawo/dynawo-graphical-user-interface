@@ -120,3 +120,33 @@ def clear_loadflow_parameters(provider: str) -> None:
     def mutate(cfg: dict) -> None:
         cfg.setdefault("loadflow_parameters", {}).pop(provider, None)
     update_user_config(mutate)
+
+
+def get_dynawo_sources(exe: str) -> str | None:
+    """The Dynawo sources the user chose for a Dynawo, if any."""
+    return load_user_config().get("dynawo_sources", {}).get(exe)
+
+
+def set_dynawo_sources(exe: str, path: str) -> None:
+    """Remember the Dynawo sources chosen for a Dynawo."""
+    def mutate(cfg: dict) -> None:
+        cfg.setdefault("dynawo_sources", {})[exe] = path
+    if get_dynawo_sources(exe) != path:
+        update_user_config(mutate)
+
+
+def forget_dynawo_sources(exe: str) -> None:
+    """Forget the Dynawo sources chosen for a Dynawo."""
+    update_user_config(lambda cfg: cfg.get("dynawo_sources", {}).pop(exe, None))
+
+
+def get_written_files() -> dict[str, str]:
+    """Files of models written by the Model Assembly page: their digest when written, by path."""
+    return load_user_config().get("written_model_files", {})
+
+
+def add_written_file(path: str, digest: str) -> None:
+    """Remember a file of a model written by the Model Assembly page."""
+    def mutate(cfg: dict) -> None:
+        cfg.setdefault("written_model_files", {})[path] = digest
+    update_user_config(mutate)

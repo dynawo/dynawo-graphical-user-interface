@@ -9,7 +9,8 @@
 #
 
 """Adds an assembly to a Dynawo source tree: its XML, and its line in the
-CMakeLists of the preassembled models. The models it uses are only checked."""
+CMakeLists of the preassembled models; its own models are copied there, and
+the lines the models it uses need are proposed."""
 
 import os
 import re
@@ -20,9 +21,10 @@ from datetime import date
 from lxml import etree
 
 from backend.extvar_file import read_extvar
-from backend.model_assembly import Assembly, is_identifier, read_assemblies, to_xml
+from backend.model_assembly import Assembly, Unit, is_identifier, read_assemblies, to_xml
 from backend.model_files import file_token, read_mandatory
 from backend.modelica_inspector import InspectorError, ModelicaInspector
+from backend.sources_models import Copy, dynawo_packages, is_inside, library_copies, own_model, plan_copies
 
 _LISTED = "MODELICA_PREASSEMBLED_MODELS"
 _FOLDER = "PreassembledModels"
@@ -239,6 +241,7 @@ class Fix:
     """A name to add to a CMakeLists or a package.order."""
     path: str
     name: str
+    needs: str | None = None  # the copy that writes the file named
 
     @property
     def id(self) -> str:
@@ -256,8 +259,10 @@ class SourceIssue:
     fix: Fix | None = None  # what can be done for it here
 
 
-def check_model(modelica: str, name: str, file: str | None) -> list[SourceIssue]:
-    """What a model needs to be built with the sources; `file`: the .mo read by the page."""
+def check_model(modelica: str, name: str, file: str | None, added: dict[str, str] | None = None) -> list[SourceIssue]:
+    """What a model needs to be built with the sources; `file`: the .mo read by the page,
+    `added`: the copies that write files there, by file."""
+    added = added or {}
     if name.startswith("Modelica."):
         return []  # comes with OpenModelica
     if not name.startswith("Dynawo."):
@@ -266,14 +271,19 @@ def check_model(modelica: str, name: str, file: str | None) -> list[SourceIssue]
     *packages, short = name.split(".")
     folder = os.path.join(modelica, *packages)
     relative = os.path.join(*packages)
-    if not os.path.isfile(os.path.join(folder, f"{short}.mo")):
+    mo = os.path.join(folder, f"{short}.mo")
+    if not os.path.isfile(mo) and mo not in added:
         return [SourceIssue(f"{relative}/{short}.mo is not in the sources")]
     issues = []
     cmake, order = os.path.join(folder, "CMakeLists.txt"), os.path.join(folder, "package.order")
     listed = _words(cmake)
     for extension in _EXTENSIONS:
         own, used = os.path.join(folder, short + extension), file and os.path.splitext(file)[0] + extension
-        if os.path.isfile(own):
+        if own in added:
+            if short + extension not in listed:
+                issues.append(SourceIssue(f"{short}{extension} is not in {relative}/CMakeLists.txt",
+                                          Fix(cmake, short + extension, added[own])))
+        elif os.path.isfile(own):
             if short + extension not in listed:
                 issues.append(SourceIssue(f"{short}{extension} is not in {relative}/CMakeLists.txt",
                                           Fix(cmake, short + extension)))
@@ -282,7 +292,7 @@ def check_model(modelica: str, name: str, file: str | None) -> list[SourceIssue]
         elif used and os.path.isfile(used):
             issues.append(SourceIssue(f"{relative}/{short}{extension} is not in the sources"))
     if short not in _words(order):
-        issues.append(SourceIssue(f"{short} is not in {relative}/package.order", Fix(order, short)))
+        issues.append(SourceIssue(f"{short} is not in {relative}/package.order", Fix(order, short, added.get(mo))))
     while len(packages) > 1:
         child = packages.pop()
         parent = os.path.join(*packages)
@@ -291,21 +301,44 @@ def check_model(modelica: str, name: str, file: str | None) -> list[SourceIssue]
     return issues
 
 
-def check_models(modelica: str, assembly: Assembly, inspector: ModelicaInspector) -> list[SourceIssue]:
-    """What the models of an assembly, and those they extend, need to be built with the sources."""
+def used_models(assembly: Assembly, inspector: ModelicaInspector) -> dict[str, tuple[str, ...]]:
+    """The models of an assembly, and those they extend in a file of their own: their bases, by name."""
     classes = inspector.classes()
-    names: dict[str, None] = {}
+    names: dict[str, tuple[str, ...]] = {}
     for name in (n for u in assembly.units for n in (u.model, u.init) if n):
-        names[name] = None
         try:
             bases = inspector.model(name).bases
         except InspectorError:
+            names.setdefault(name, ())
             continue
-        # Classes of their own file.
-        names.update((b, None) for b in bases if b in classes
-                     and os.path.basename(classes[b].file) == f"{b.rpartition('.')[2]}.mo")
-    return list(dict.fromkeys(i for n in names
-                              for i in check_model(modelica, n, classes[n].file if n in classes else None)))
+        names[name] = bases
+        for base in bases:
+            if base in classes and base not in names and \
+                    os.path.basename(classes[base].file) == f"{base.rpartition('.')[2]}.mo":
+                try:
+                    names[base] = inspector.model(base).bases
+                except InspectorError:
+                    names[base] = ()
+    return names
+
+
+def renamed_assembly(assembly: Assembly, renames: dict[str, str]) -> Assembly:
+    """An assembly using the names its models have in the sources."""
+    if not renames:
+        return assembly
+    units = [Unit(u.id, renames.get(u.model, u.model), renames.get(u.init, u.init) if u.init else None)
+             for u in assembly.units]
+    return Assembly(assembly.name, units, assembly.connects, assembly.init_connects)
+
+
+def repository_of(modelica: str) -> str | None:
+    """Top of the git clone the sources are in."""
+    folder = modelica
+    while not os.path.exists(os.path.join(folder, ".git")):
+        if os.path.dirname(folder) == folder:
+            return None
+        folder = os.path.dirname(folder)
+    return folder
 
 
 # ── Plan ─────────────────────────────────────────────────────────────────────
@@ -313,12 +346,15 @@ def check_models(modelica: str, assembly: Assembly, inspector: ModelicaInspector
 @dataclass
 class SourcesPlan:
     modelica: str
+    assembly: Assembly  # with the names of its models in the sources
     xml_path: str
     xml: bytes
     xml_state: str  # new, same or different
     cmake_path: str
     cmake: Change
     issues: list[SourceIssue] = field(default_factory=list)
+    copies: list[Copy] = field(default_factory=list)  # of own models, those already there left out
+    packages: list[str] = field(default_factory=list)  # to put own models in, when one is to choose
     fixes: dict[str, tuple[Fix, Change]] = field(default_factory=dict)  # those that can be made, by id
     contents: dict[str, str] = field(default_factory=dict)  # of the files of the fixes
     token: str = ""  # of what the files held
@@ -326,11 +362,14 @@ class SourcesPlan:
     def to_dict(self) -> dict:
         def fix(issue: SourceIssue) -> dict | None:
             made = self.fixes.get(issue.fix.id) if issue.fix else None
-            return {"id": made[0].id, "path": made[0].path, "lines": made[1].context()} if made else None
+            return {"id": made[0].id, "path": made[0].path, "lines": made[1].context(),
+                    "needs": made[0].needs} if made else None
         return {"modelica": self.modelica, "version": sources_version(self.modelica), "xml_path": self.xml_path,
                 "xml": self.xml.decode("utf-8"), "xml_state": self.xml_state, "cmake_path": self.cmake_path,
                 "cmake": self.cmake.context(), "token": self.token,
-                "issues": [{"message": i.message, "fix": fix(i)} for i in self.issues]}
+                "issues": [{"message": i.message, "fix": fix(i)} for i in self.issues],
+                "copies": [c.to_dict() for c in self.copies], "packages": self.packages,
+                "repository": repository_of(self.modelica)}
 
 
 def _is(content: bytes, assembly: Assembly) -> bool:
@@ -347,11 +386,35 @@ def _is(content: bytes, assembly: Assembly) -> bool:
         (assembly.name, assembly.units, ends(assembly.connects), ends(assembly.init_connects))
 
 
-def make_plan(path: str, assembly: Assembly, description: str, inspector: ModelicaInspector) -> SourcesPlan:
-    """What adding an assembly to the sources changes."""
+def make_plan(path: str, assembly: Assembly, description: str, inspector: ModelicaInspector,
+              packages: dict[str, str] | None = None, written: dict[str, str] | None = None) -> SourcesPlan:
+    """What adding an assembly to the sources changes; `packages`: those chosen for own models,
+    `written`: digests of the files written on the page, by path."""
     if not is_identifier(assembly.name):
         raise SourcesError(f"'{assembly.name}' is not a valid name")
     modelica = find_sources(path)
+    classes = inspector.classes()
+    names = used_models(assembly, inspector)
+    own = {n: (classes[n].file, bases) for n, bases in names.items()
+           if n in classes and own_model(classes[n].file, modelica, inspector.toolchain.library_dir)}
+    copies, renames, problems = plan_copies(modelica, own, packages or {})
+    # Library models read elsewhere than in the sources.
+    library = library_copies(modelica, {n: classes[n].file for n in names if n in classes and n not in own
+                                        and not is_inside(classes[n].file, modelica)}, written or {})
+    assembly = renamed_assembly(assembly, renames)
+    added = {f.target: c.id for c in copies + library for f in c.files if f.state != "same"}
+    issues = [SourceIssue(p) for p in problems]
+    for copy in copies:
+        if copy.name:
+            # Its files are compared by the copy.
+            issues += check_model(modelica, copy.name, None, added)
+    copied = {c.model for c in library}
+    for name in names:
+        if name in copied:
+            issues += check_model(modelica, name, None, added)
+        elif name not in own:
+            issues += check_model(modelica, name, classes[name].file if name in classes else None)
+
     xml_path = os.path.join(modelica, _FOLDER, f"{assembly.name}.xml")
     cmake_path = os.path.join(modelica, _FOLDER, "CMakeLists.txt")
     tokens = (file_token(xml_path), file_token(cmake_path))
@@ -359,15 +422,18 @@ def make_plan(path: str, assembly: Assembly, description: str, inspector: Modeli
     if tokens[0] is not None:
         with open(xml_path, "rb") as fh:
             state = "same" if _is(fh.read(), assembly) else "different"
-    plan = SourcesPlan(modelica, xml_path, xml, state, cmake_path, add_to_cmake(_read(cmake_path), assembly.name),
-                       check_models(modelica, assembly, inspector))
+    plan = SourcesPlan(modelica, assembly, xml_path, xml, state, cmake_path,
+                       add_to_cmake(_read(cmake_path), assembly.name), list(dict.fromkeys(issues)),
+                       [c for c in copies if c.state != "same"] + library,
+                       dynawo_packages(modelica) if any(not c.model.startswith("Dynawo.") for c in copies) else [])
     for fix in (i.fix for i in plan.issues if i.fix):
         try:
             content = plan.contents.setdefault(fix.path, _read(fix.path))
             plan.fixes[fix.id] = (fix, fix.apply(content))
         except SourcesError:
             continue  # left to the user
-    plan.token = " ".join([f"{tokens[0]} {tokens[1]}", *(f"{file_token(p)}" for p in sorted(plan.contents))])
+    copied = sorted(f.target for c in plan.copies for f in c.files)
+    plan.token = " ".join([f"{tokens[0]} {tokens[1]}", *(f"{file_token(p)}" for p in [*sorted(plan.contents), *copied])])
     return plan
 
 
@@ -386,20 +452,30 @@ def _replace(path: str, content: bytes) -> None:
         raise SourcesError(f"{path} cannot be written: {exc.strerror or exc}") from exc
 
 
-def apply_plan(plan: SourcesPlan, token: str, replace: bool, fixes: list[str] = ()) -> list[str]:
-    """Write what a plan shown to the user changes, with the fixes chosen; returns the files written."""
+def planned_files(plan: SourcesPlan, fixes: list[str] = (), copies: list[str] = ()) -> dict[str, bytes]:
+    """Files a plan writes with the fixes and copies chosen, but the XML and its CMakeLists line."""
+    files = {f.target: f.content for c in plan.copies if c.id in copies for f in c.files if f.state != "same"}
+    changed: dict[str, str] = {}
+    for id_, (fix, _) in plan.fixes.items():
+        if id_ in fixes and (fix.needs is None or fix.needs in copies):
+            changed[fix.path] = fix.apply(changed.get(fix.path, plan.contents[fix.path])).content
+    files.update((path, content.encode("utf-8")) for path, content in changed.items())
+    return files
+
+
+def apply_plan(plan: SourcesPlan, token: str, replace: bool, fixes: list[str] = (),
+               copies: list[str] = ()) -> list[str]:
+    """Write what a plan shown to the user changes, with the fixes and copies chosen; returns the files written."""
     if plan.token != token:
         raise SourcesConflict("The sources changed since they were read: check the changes again")
     if plan.xml_state == "different" and not replace:
         raise SourcesConflict(f"{os.path.basename(plan.xml_path)} is already in the sources")
-    changed: dict[str, str] = {}
-    for id_, (fix, _) in plan.fixes.items():
-        if id_ in fixes:
-            changed[fix.path] = fix.apply(changed.get(fix.path, plan.contents[fix.path])).content
+    if any(c.name is None for c in plan.copies if c.id in copies):
+        raise SourcesError("Choose the package of each model copied")
     files = {} if plan.xml_state == "same" else {plan.xml_path: plan.xml}
     if plan.cmake.line is not None:
         files[plan.cmake_path] = plan.cmake.content.encode("utf-8")
-    files.update((path, content.encode("utf-8")) for path, content in changed.items())
+    files.update(planned_files(plan, fixes, copies))
     for path, content in files.items():
         _replace(path, content)
     return list(files)

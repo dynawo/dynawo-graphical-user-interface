@@ -10,6 +10,7 @@
 
 """Endpoints to read Modelica models and combine them into an assembly."""
 
+import hashlib
 import os
 import re
 import threading
@@ -22,8 +23,9 @@ from api.routers.dynamic_association import powsybl_interfaces
 from api.session_store import UserSession
 from backend.added_models import AddModelError, ModelExists, added_names, check_name, free_name, library_names, remove_model
 from backend.assembly_parameters import parameters_to_give
+from backend.association_generate import read_dynawo_version
 from backend.connection_suggestions import Suggestion, suggest
-from backend.dynawo_sources import SourcesConflict, SourcesError, apply_plan, make_plan, sources_of
+from backend.dynawo_sources import SourcesConflict, SourcesError, apply_plan, find_sources, make_plan, sources_of
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
 from backend.model_assembly import (
     Assembly,
@@ -48,6 +50,7 @@ from backend.model_files import (
     ModelFileError,
     extvar_report,
     mandatory_report,
+    model_file,
     write_extvar,
     write_mandatory,
 )
@@ -66,6 +69,14 @@ from backend.saved_models import (
     read_xml,
     save_model,
     sources_folder,
+)
+from backend.sources_check import check_in_sources
+from backend.user_config import (
+    add_written_file,
+    forget_dynawo_sources,
+    get_dynawo_sources,
+    get_written_files,
+    set_dynawo_sources,
 )
 
 router = APIRouter(tags=["model-assembly"])
@@ -137,6 +148,9 @@ class SourcesBody(AssemblyBody):
     token: str = ""  # of the plan shown
     replace: bool = False  # replace the XML of that name in the sources
     fixes: list[str] = []  # those of the plan to make
+    copies: list[str] = []  # those of the plan to make
+    packages: dict[str, str] = {}  # chosen for own models, by name
+    remember: bool = False  # the sources were chosen by the user: remembered for the selected Dynawo
 
 
 class FolderBody(BaseModel):
@@ -253,10 +267,14 @@ def _file_states(inspector: ModelicaInspector, units: list[Unit]) -> list[dict]:
     return states
 
 
-def _write_file(session: UserSession, name: str, write) -> dict:
+def _write_file(session: UserSession, name: str, write, extension: str) -> dict:
     inspector = _inspector(session)
     try:
         write(inspector)
+        # Remembered, to be proposed when adding to Dynawo sources.
+        path = os.path.realpath(os.path.splitext(model_file(inspector, name))[0] + extension)
+        with open(path, "rb") as fh:
+            add_written_file(path, hashlib.sha256(fh.read()).hexdigest())
         return files(name, session)
     except InspectorError as exc:
         raise _error(exc)
@@ -291,8 +309,7 @@ def availability(session: UserSession = Depends(get_session)):
         reason = "No Dynawo selected: choose one in the Dynawo Version page first"
         return {"omc_version": None, "library_dir": None, "can_read": False, "can_compile": False,
                 "read_problems": [reason], "compile_problems": [], "sources": None}
-    # sources: the Modelica folder of the sources it was built from, if any.
-    return {**_toolchain(session).to_dict(), "sources": sources_of(session.dynawo_executable)}
+    return {**_toolchain(session).to_dict(), "sources": _dynawo_sources(session.dynawo_executable)}
 
 
 @router.get("/draft")
@@ -446,13 +463,15 @@ def files(name: str, session: UserSession = Depends(get_session)):
 def save_extvar(body: ExtvarBody, session: UserSession = Depends(get_session)):
     """Write the .extvar of a model."""
     variables = [ExternalVariable(**v.model_dump()) for v in body.variables]
-    return _write_file(session, body.name, lambda i: write_extvar(i, body.name, variables, body.token))
+    return _write_file(session, body.name, lambda i: write_extvar(i, body.name, variables, body.token),
+                       ".extvar")
 
 
 @router.put("/files/mandatory")
 def save_mandatory(body: MandatoryBody, session: UserSession = Depends(get_session)):
     """Write the .mandatoryParam of a model."""
-    return _write_file(session, body.name, lambda i: write_mandatory(i, body.name, body.token))
+    return _write_file(session, body.name, lambda i: write_mandatory(i, body.name, body.token),
+                       ".mandatoryParam")
 
 
 @router.post("/parameters")
@@ -705,6 +724,26 @@ def delete_saved(name: str, from_dynawo: bool = False, session: UserSession = De
 
 # ── Dynawo sources ───────────────────────────────────────────────────────────
 
+def _dynawo_sources(exe: str) -> dict | None:
+    """Modelica folder of the sources of a Dynawo: those chosen for it, else those it was built from."""
+    built = sources_of(exe)
+    if (chosen := get_dynawo_sources(exe)) and chosen != built:
+        try:
+            return {"modelica": find_sources(chosen), "built": False}
+        except SourcesError:
+            pass  # moved or deleted
+    return {"modelica": built, "built": True} if built else None
+
+
+def _dynawo_version(exe: str) -> str | None:
+    """Version of a Dynawo, e.g. 2.0.0."""
+    try:
+        found = re.search(r"\d+\.\d+\.\d+", read_dynawo_version(exe))
+    except RuntimeError:
+        return None
+    return found.group() if found else None
+
+
 def _plan(body: SourcesBody, session: UserSession):
     inspector, assembly = _inspector(session), body.assembly()
     try:
@@ -713,7 +752,10 @@ def _plan(body: SourcesBody, session: UserSession):
         errors = [i for i in check(assembly, models_, inits_, packages=_packages(inspector)) if i.level == "error"]
         if errors:
             raise HTTPException(status_code=422, detail=f"The assembly has errors: {errors[0].message}")
-        return make_plan(body.path, assembly, body.description, inspector)
+        plan = make_plan(body.path, assembly, body.description, inspector, body.packages, get_written_files())
+        if body.remember:
+            set_dynawo_sources(session.dynawo_executable, plan.modelica)
+        return plan
     except InspectorError as exc:
         raise _error(exc)
     except SourcesError as exc:
@@ -723,7 +765,7 @@ def _plan(body: SourcesBody, session: UserSession):
 @router.post("/sources/plan")
 def sources_plan(body: SourcesBody, session: UserSession = Depends(get_session)):
     """What adding an assembly to Dynawo sources changes, and what its models need there; nothing is written."""
-    return _plan(body, session).to_dict()
+    return {**_plan(body, session).to_dict(), "dynawo_version": _dynawo_version(session.dynawo_executable)}
 
 
 @router.post("/sources/add")
@@ -731,8 +773,27 @@ def add_to_sources(body: SourcesBody, session: UserSession = Depends(get_session
     """Make the changes of the plan shown."""
     plan = _plan(body, session)
     try:
-        return {"written": apply_plan(plan, body.token, body.replace, body.fixes)}
+        written = apply_plan(plan, body.token, body.replace, body.fixes, body.copies)
+        set_dynawo_sources(session.dynawo_executable, plan.modelica)
+        return {"written": written}
     except SourcesConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except SourcesError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.delete("/sources/remembered")
+def forget_sources(session: UserSession = Depends(get_session)):
+    """Forget the sources chosen for the selected Dynawo; those it was built from are still found."""
+    if session.dynawo_executable:
+        forget_dynawo_sources(session.dynawo_executable)
+    return {"sources": _dynawo_sources(session.dynawo_executable) if session.dynawo_executable else None}
+
+
+@router.post("/sources/check")
+def check_sources(body: SourcesBody, session: UserSession = Depends(get_session)):
+    """Read the assembly with the sources as they would be once added; nothing is written there."""
+    plan = _plan(body, session)
+    if any(c.name is None for c in plan.copies if c.id in body.copies):
+        raise HTTPException(status_code=422, detail="Choose the package of each model copied")
+    return {"problems": check_in_sources(plan, _inspector(session).toolchain, body.fixes, body.copies)}

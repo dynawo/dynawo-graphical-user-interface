@@ -23,7 +23,7 @@ import ModelAssemblySaved from './ModelAssemblySaved'
 import { FolderBar, ModelBrowser } from './ModelAssemblyModels'
 import {
   buildConnections, connectedPorts, fileNeeds, needText, openInitInputs, placeIssues, proposedInit, removeUnit, renameUnit, renameUnits, shortName, EMPTY_DRAFT, IDENTIFIER,
-  type Availability, type Draft, type FolderInfo, type InitCandidate, type Issue, type ModelInfo, type ModelsResponse,
+  type Availability, type Draft, type DynawoSources, type FolderInfo, type InitCandidate, type Issue, type ModelInfo, type ModelsResponse,
   type FileKind, type FileNeed, type FileStates, type PlacedIssue, type Suggestions, type Unit, type Usability,
 } from './modelAssembly'
 
@@ -138,6 +138,12 @@ export default function ModelAssembly() {
   }, [])
 
   // ── Loading ────────────────────────────────────────────────────────────────
+
+  // The Dynawo sources, after they were chosen or forgotten.
+  const showSources = (sources: DynawoSources | null) => setAvailability(prev => prev && { ...prev, sources })
+  const reloadSources = () => {
+    client.get<Availability>(`${API}/availability`).then(res => showSources(res.data.sources)).catch(() => undefined)
+  }
 
   useEffect(() => {
     Promise.all([
@@ -320,6 +326,8 @@ export default function ModelAssembly() {
         <>
           {library && (
             <FolderBar folder={library} dynawoLibrary={availability.library_dir ?? ''} dynawoSources={availability.sources} busy={busy}
+              onForgetSources={() => client.delete<{ sources: DynawoSources | null }>(`${API}/sources/remembered`)
+                .then(res => showSources(res.data.sources)).catch(() => undefined)}
               copying={copying} onCopying={setCopying}
               onCopy={(parent, name) => read(() => client.post(`${API}/copy-library`, { parent, name }))}
               onReload={() => read(() => client.post(`${API}/reload`))}
@@ -415,7 +423,7 @@ export default function ModelAssembly() {
             <ModelAssemblyResult draft={draft} built={built} issues={checked.of === wanted ? checked.issues : null}
               usability={checked.of === wanted ? checked.usability : null} onRename={renames => update(d => renameUnits(d, renames))}
               openInit={built ? openInitInputs(suggested.data.init_connect, built.inits) : []} fileProblem={needs.length > 0 ? `${needs.map(needText).join(', ')}: see "Files of the models"` : null}
-              compileProblems={availability.compile_problems} dynawoSources={availability.sources} onSaved={name => { update(d => ({ ...d, saved: name })); setSaves(n => n + 1) }}
+              compileProblems={availability.compile_problems} dynawoSources={availability.sources?.modelica ?? null} onSourcesClosed={reloadSources} onSaved={name => { update(d => ({ ...d, saved: name })); setSaves(n => n + 1) }}
               onCompiled={() => { setReading(n => n + 1); setSaves(n => n + 1) }} />
           )}
         </>

@@ -861,6 +861,7 @@ Opening the shipped \code{.xml} directly gives the same assembly
 (\textbf{Open an .xml\ldots}, Section~\ref{sec:modelassemblyassembly}).
 
 \subsection{Modelica folder}
+\label{sec:modelassemblyfolder}
 
 By default the page reads the Modelica library of the selected Dynawo
 (\code{<dynawo>/ddb/Dynawo}). \textbf{Choose\ldots} reads another folder:
@@ -878,8 +879,10 @@ By default the page reads the Modelica library of the selected Dynawo
 The folder can be anywhere: it does not have to be in the selected Dynawo.
 When the selected Dynawo was built from a clone (e.g.\ its \code{deploy}
 folder), its \code{ddb} is a copy made by the build: the page shows the library
-of the clone, with \textbf{Read the library of its sources}. That library may
-hold changes not built yet: the assembly then uses them.
+of the clone, with \textbf{Read the library of its sources}. The same link is
+shown for the clone chosen in \textbf{Add to the Dynawo sources\ldots}
+(Section~\ref{sec:modelassemblysources}). That library may hold changes not
+built yet: the assembly then uses them.
 
 \textbf{Library of the Dynawo} goes back to the default. \textbf{Reload} reads
 the files again after you changed them in OMEdit: connections to variables that
@@ -1037,21 +1040,74 @@ here: values belong to a case.
   \item[Name] A name of a model shipped with Dynawo is refused. A name already
     added by the GUI is replaced after confirmation.
   \item[\textbf{Add to the Dynawo sources\ldots}] \mbox{}\\ For a model to be built with
-    Dynawo itself: choose your Dynawo sources, i.e.\ the folder of a Dynawo
-    git clone or any folder in it (not a Modelica library such as
-    \code{ddb}, nor an installed Dynawo: they cannot build it). When the
-    selected Dynawo was built from a clone (e.g.\ its \code{deploy} folder),
-    the window opens on that clone; \textbf{Other sources\ldots} changes it.
-    The window shows the new \code{PreassembledModels/<name>.xml} (with the
-    licence header and an optional description) and the line added to
-    \code{PreassembledModels/CMakeLists.txt}. For the models it uses, it
-    lists what is missing in the sources, and proposes the lines missing in
-    their \code{CMakeLists.txt} and \code{package.order} (ticked, can be
-    unticked). Nothing is written before you confirm; no git command is run:
-    review and commit yourself. Copying your own \code{.mo} into the sources
-    is left to you.
+    Dynawo itself: see Section~\ref{sec:modelassemblysources}.
   \item[Preview of the .xml] The assembly as written, to copy or download.
 \end{description}
+
+\subsection{Adding the model to the Dynawo sources}
+\label{sec:modelassemblysources}
+
+\textbf{Add to the Dynawo sources\ldots} prepares everything a pull request to
+Dynawo needs. A built clone is not needed: Dynawo's CI builds the model.
+
+\begin{enumerate}[leftmargin=2em]
+  \item \textbf{Get a Dynawo that compiles models}: an ``omc'' distribution of
+    Dynawo 2.0.0 or later, or your own build. Select it in the Dynawo Version
+    page, then build and test the assembly on this page (\textbf{Compile}).
+  \item \textbf{Clone the Dynawo sources} (\code{git clone}); building them is
+    not needed.
+  \item \textbf{Add to the Dynawo sources\ldots}, then choose the clone (its
+    folder or any folder in it; not a Modelica library such as \code{ddb},
+    nor an installed Dynawo). The clone you choose, or add to, is remembered
+    for the selected Dynawo (\textbf{Forget}, next to it in the Modelica
+    folder bar, forgets it); for a Dynawo built from a clone (e.g.\ its
+    \code{deploy} folder), the window opens on that clone. \textbf{Other sources\ldots} changes it.
+    A warning says when the version of the clone is not that of the selected
+    Dynawo.
+  \item \textbf{Review the changes} the window shows:
+    \begin{itemize}
+      \item \textbf{Models of your own}, copied into the clone with their
+        \code{.extvar} and \code{.mandatoryParam}. A model that is not in a
+        package of the Dynawo library goes to the package of the Dynawo model
+        it extends; choose another one in the list if needed. Its \code{within}
+        line, the references to your other models copied, and the names in the
+        \code{.xml} are changed accordingly, and the licence header is added.
+        A copy that would replace a file of the clone is not ticked.
+      \item \textbf{Files of library models} (those of the selected Dynawo,
+        e.g.\ its \code{ddb}) that are not those of the clone, each with its
+        changes: an \code{.extvar} or \code{.mandatoryParam} written on this
+        page (ticked), a file missing in the clone (ticked, but a \code{.mo}),
+        any other difference (not ticked: it may come from another version of
+        Dynawo, or from a change by hand).
+      \item the new \code{PreassembledModels/<name>.xml} (with the licence
+        header and an optional description) and its line in
+        \code{PreassembledModels/CMakeLists.txt};
+      \item the lines missing in the \code{CMakeLists.txt} and
+        \code{package.order} of the models it uses, including those copied
+        (ticked, can be unticked); what cannot be done here is listed.
+    \end{itemize}
+  \item \textbf{Check in the sources} reads the assembly with the clone as it
+    would be once added, using the OpenModelica of the selected Dynawo:
+    every model is read and instantiated (as the compilation does), and the
+    connections are checked. Nothing is written in the clone. It takes a few
+    seconds.
+  \item \textbf{Add to the sources} writes the files. Nothing is committed.
+    Dynawo asks for an issue before any contribution: open one on
+    \url{https://github.com/dynawo/dynawo/issues} and give its number in the
+    window. The window then gives the git commands: a branch
+    \code{<issue>\_add\_<name>} (\code{git checkout -b}), as Dynawo asks, the
+    files written, the commit (Dynawo adds the issue number to its message),
+    and the push. Without write access to \code{dynawo/dynawo}, choose
+    \textbf{Push to my fork}: fork the repository on GitHub first, give your
+    GitHub login, and the branch is pushed to your fork. Then open the pull
+    request on GitHub towards the \code{master} branch of \code{dynawo/dynawo}
+    (see Dynawo's contributing guide,
+    \url{https://github.com/dynawo/.github/blob/master/CONTRIBUTING.md}).
+\end{enumerate}
+
+To work on the library of the clone itself rather than on the one of the
+selected Dynawo, choose it as Modelica folder
+(Section~\ref{sec:modelassemblyfolder}).
 
 \subsection{Saved models}
 
