@@ -12,28 +12,31 @@ import { useMemo, useState } from 'react'
 import { Alert, Button, Card, Empty, Input, Modal, Space, Spin, Tooltip, Tree, Typography, theme } from 'antd'
 import { CopyOutlined, FolderOpenOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons'
 import DirectoryPicker from './DirectoryPicker'
-import { isInside, modelTree, packageKeys, singlePackages, type FolderInfo, type ModelEntry, type TreeNode } from './modelAssembly'
+import { isInside, modelTree, packageKeys, singlePackages, type DynawoSources, type FolderInfo, type ModelEntry, type TreeNode } from './modelAssembly'
 
 const { Text } = Typography
 
 interface FolderBarProps {
   folder: FolderInfo
   dynawoLibrary: string
-  dynawoSources: string | null  // library of the sources the Dynawo was built from
+  dynawoSources: DynawoSources | null
   busy: boolean
   copying: boolean  // the copy of the library is being set
   onCopying: (copying: boolean) => void
   onFolder: (path: string) => void  // empty: the library of the Dynawo
   onCopy: (parent: string, name: string) => void
   onReload: () => void
+  onForgetSources: () => void
 }
 
 /** The folder the models are read from. */
-export function FolderBar({ folder, dynawoLibrary, dynawoSources, busy, copying, onCopying, onFolder, onCopy, onReload }: FolderBarProps) {
+export function FolderBar({
+  folder, dynawoLibrary, dynawoSources, busy, copying, onCopying, onFolder, onCopy, onReload, onForgetSources,
+}: FolderBarProps) {
   const [picking, setPicking] = useState(false)
   const [copyName, setCopyName] = useState('dynawo_library')
   const inDynawo = isInside(folder.folder, dynawoLibrary)
-  const inSources = dynawoSources !== null && isInside(folder.folder, dynawoSources)
+  const inSources = dynawoSources !== null && isInside(folder.folder, dynawoSources.modelica)
   return (
     <Card size="small" style={{ marginBottom: 16 }}>
       <Space orientation="vertical" style={{ width: '100%' }}>
@@ -41,7 +44,7 @@ export function FolderBar({ folder, dynawoLibrary, dynawoSources, busy, copying,
           <Text>Modelica folder</Text>
           <Text code>{folder.folder}</Text>
           {folder.default && <Text type="secondary">library of the selected Dynawo</Text>}
-          {inSources && <Text type="secondary">library of the sources of the selected Dynawo</Text>}
+          {inSources && <Text type="secondary">library of {dynawoSources.built ? 'the sources of the selected Dynawo' : 'your Dynawo sources'}</Text>}
           <Button size="small" icon={<FolderOpenOutlined />} disabled={busy} onClick={() => setPicking(true)}>Choose…</Button>
           {!folder.default && (
             <Button size="small" icon={<UndoOutlined />} disabled={busy} onClick={() => onFolder('')}>Library of the Dynawo</Button>
@@ -55,17 +58,26 @@ export function FolderBar({ folder, dynawoLibrary, dynawoSources, busy, copying,
         )}
         {inDynawo && dynawoSources !== null && (
           <Text type="secondary" style={{ fontSize: 12 }}>
-            This Dynawo was built from sources: their library, in <Text code style={{ fontSize: 12 }}>{dynawoSources}</Text>,
-            is the one to change.{' '}
+            {dynawoSources.built ? 'This Dynawo was built from sources: their library' : 'Your Dynawo sources have their own library'},
+            in <Text code style={{ fontSize: 12 }}>{dynawoSources.modelica}</Text>
+            {dynawoSources.built ? ', is the one to change.' : '.'}{' '}
             <Button size="small" type="link" icon={<FolderOpenOutlined />} style={{ padding: 0, height: 'auto', fontSize: 12 }}
-              disabled={busy} onClick={() => onFolder(dynawoSources)}>
-              Read the library of its sources
+              disabled={busy} onClick={() => onFolder(dynawoSources.modelica)}>
+              Read the library of {dynawoSources.built ? 'its' : 'your'} sources
             </Button>
+            {!dynawoSources.built && (
+              <Tooltip title="Forget these sources for the selected Dynawo; they are asked again when adding to the sources">
+                <Button size="small" type="link" style={{ padding: 0, height: 'auto', fontSize: 12, marginLeft: 8 }}
+                  disabled={busy} onClick={onForgetSources}>
+                  Forget
+                </Button>
+              </Tooltip>
+            )}
           </Text>
         )}
         {inDynawo && (
           <Text type="secondary" style={{ fontSize: 12 }}>
-            {dynawoSources !== null
+            {dynawoSources?.built
               ? 'Changes made in this folder are overwritten at the next build of the sources, and every later assembly uses them.'
               : 'Changes made in this folder are lost if this Dynawo is installed again, and every later assembly uses them.'}{' '}
             <Button size="small" type="link" icon={<CopyOutlined />} style={{ padding: 0, height: 'auto', fontSize: 12 }}

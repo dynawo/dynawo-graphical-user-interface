@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  buildConnections, byUnit, candidateGroups, changesSources, chosenFixes, extvarNeed, failureHints, fileNeeds, filesToWrite, needText, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  buildConnections, byUnit, candidateGroups, changesSources, chosenCopies, chosenFixes, gitCommands, extvarNeed, failureHints, fileNeeds, filesToWrite, needText, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
   removeUnit, renameUnit, renameUnits, savedState, searchXml, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
   type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row, type SavedModel, type SourcesPlan,
 } from './modelAssembly'
@@ -282,7 +282,8 @@ describe('assemblies of a folder', () => {
 
 describe('plan of the sources', () => {
   const plan = (extra: Partial<SourcesPlan>): SourcesPlan => ({
-    modelica: '', version: null, xml_path: '', xml: '', xml_state: 'same', cmake_path: '', cmake: [], token: '', issues: [], ...extra,
+    modelica: '', version: null, dynawo_version: null, xml_path: '', xml: '', xml_state: 'same', cmake_path: '', cmake: [], token: '', issues: [],
+    copies: [], packages: [], repository: null, ...extra,
   })
 
   it('changes something unless the assembly is already there and listed', () => {
@@ -297,5 +298,28 @@ describe('plan of the sources', () => {
   it('makes the lines proposed but those refused', () => {
     const issues = ['f', 'g'].map(id => ({ message: id, fix: { id, path: '', lines: [] } }))
     expect(chosenFixes(plan({ issues }), new Set(['f']))).toEqual(['g'])
+  })
+
+  it('copies the own models placed and not refused, with the lines for their files', () => {
+    const copy = (model: string, name: string | null) =>
+      ({ id: `copy:${model}`, model, name, package: null, state: 'new' as const, reason: 'own' as const, proposed: true, files: [] })
+    const copies = [copy('A', 'Dynawo.P.A'), copy('B', null), copy('C', 'Dynawo.P.C')]
+    const issues = [{ message: 'a', fix: { id: 'a.mo', path: '', lines: [], needs: 'copy:A' } },
+      { message: 'c', fix: { id: 'c.mo', path: '', lines: [], needs: 'copy:C' } }]
+    expect(chosenCopies(plan({ copies }), new Set(['copy:C']))).toEqual(['copy:A'])
+    expect(chosenFixes(plan({ copies, issues }), new Set(['copy:C']))).toEqual(['a.mo'])
+    expect(changesSources(plan({ copies }), new Set(['copy:A', 'copy:C']))).toBe(false)
+  })
+
+  it('gives the git commands from the top of the clone', () => {
+    const commands = gitCommands('/src/dynawo', ['/src/dynawo/a/M.xml', '/src/dynawo/b c/N.mo'], 'M', '42').split('\n')
+    expect(commands[0]).toBe('cd /src/dynawo')
+    expect(commands[1]).toBe('git checkout -b 42_add_M')
+    expect(commands[2]).toBe("git add a/M.xml 'b c/N.mo'")
+    expect(commands[3]).toBe('git commit -m "Add the preassembled model M"')
+    expect(commands[4]).toBe('git push -u origin 42_add_M')
+    expect(gitCommands('/s', [], 'M', '').split('\n')[1]).toBe('git checkout -b NUMBER_add_M')
+    expect(gitCommands('/s', [], 'M', '42', 'me').split('\n').slice(4)).toEqual([
+      'git remote add fork https://github.com/me/dynawo.git', 'git push -u fork 42_add_M'])
   })
 })
