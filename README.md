@@ -20,7 +20,9 @@ Two scripts wrap the full dev setup:
 `install.sh` checks prerequisites (Python ≥ 3.10, Node ≥ 18), verifies the
 package registries (PyPI, npm) are reachable — stopping with a proxy hint if
 not — and tells you how to install anything missing. `run.sh` launches the
-backend and the Vite dev server together and stops both on `Ctrl+C`.
+backend and the Vite dev server together and stops both on `Ctrl+C`. When
+port 8000 (backend) or 5173 (frontend) is taken by another program, it uses the
+next free one and prints the URL to open.
 Environment variables (see below) are passed through, e.g.
 `SESSION_TTL=7200 ./run.sh`.
 

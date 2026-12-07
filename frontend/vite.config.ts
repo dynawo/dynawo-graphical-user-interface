@@ -17,7 +17,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        // run.sh sets the port when 8000 is taken.
+        target: `http://localhost:${process.env.BACKEND_PORT ?? '8000'}`,
         changeOrigin: true,
       },
     },
