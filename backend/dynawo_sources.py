@@ -54,19 +54,40 @@ class SourcesConflict(SourcesError):
 
 # ── Tree ─────────────────────────────────────────────────────────────────────
 
+def _not_sources(path: str) -> str:
+    """Why `path` is not in Dynawo sources."""
+    if os.path.isfile(os.path.join(path, "Dynawo", "package.mo")) or os.path.basename(path) == "Dynawo":
+        what = "a Modelica library (e.g. the ddb folder of an installed Dynawo)"
+    elif os.path.isfile(os.path.join(path, "dynawo.sh")):
+        what = "an installed Dynawo"
+    else:
+        return (f"No Dynawo sources in {path}: choose the folder of a Dynawo git clone "
+                "(it holds dynawo/sources/Models/Modelica), or any folder in it")
+    return f"{path} is {what}, not Dynawo sources: choose the folder of a Dynawo git clone, or any folder in it"
+
+
 def find_sources(path: str) -> str:
     """The folder holding the Modelica models of the tree `path` is in, or is the top of."""
     path = os.path.abspath(path)
     tried = path
     while True:
-        for inside in _INSIDE if tried == path else ("",):
+        # Above `path`, only the top of a clone is sure to be the tree `path` is in.
+        for inside in _INSIDE if tried == path or os.path.exists(os.path.join(tried, ".git")) else ("",):
             folder = os.path.normpath(os.path.join(tried, inside))
             if os.path.isfile(os.path.join(folder, _FOLDER, "CMakeLists.txt")) and \
                     os.path.isfile(os.path.join(folder, "Dynawo", "package.mo")):
                 return folder
         if os.path.dirname(tried) == tried:
-            raise SourcesError(f"No Dynawo sources in {path}")
+            raise SourcesError(_not_sources(path))
         tried = os.path.dirname(tried)
+
+
+def sources_of(exe: str) -> str | None:
+    """The sources a Dynawo was built from, when it is in them (e.g. their deploy folder)."""
+    try:
+        return find_sources(os.path.dirname(os.path.abspath(exe)))
+    except SourcesError:
+        return None
 
 
 def sources_version(modelica: str) -> str | None:

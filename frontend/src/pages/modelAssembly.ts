@@ -17,6 +17,7 @@ export interface ModelsResponse extends FolderInfo { models: ModelEntry[]; inits
 export interface Availability {
   library_dir: string | null; can_read: boolean; can_compile: boolean
   read_problems: string[]; compile_problems: string[]
+  sources: string | null  // Modelica folder of the sources the Dynawo was built from
 }
 
 export interface Unit { id: string; model: string; init: string | null }

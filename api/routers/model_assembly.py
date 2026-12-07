@@ -23,7 +23,7 @@ from api.session_store import UserSession
 from backend.added_models import AddModelError, ModelExists, added_names, check_name, free_name, library_names, remove_model
 from backend.assembly_parameters import parameters_to_give
 from backend.connection_suggestions import Suggestion, suggest
-from backend.dynawo_sources import SourcesConflict, SourcesError, apply_plan, make_plan
+from backend.dynawo_sources import SourcesConflict, SourcesError, apply_plan, make_plan, sources_of
 from backend.extvar_file import ExternalVariable, extvar_path, read_extvar
 from backend.model_assembly import (
     Assembly,
@@ -286,12 +286,13 @@ def _refuse_errors(inspector: ModelicaInspector, assembly: Assembly) -> None:
 
 @router.get("/availability")
 def availability(session: UserSession = Depends(get_session)):
-    """Whether the selected Dynawo can read and compile models, and why not."""
+    """Whether the selected Dynawo can read and compile models, and why not; the sources it was built from."""
     if not session.dynawo_executable:
         reason = "No Dynawo selected: choose one in the Dynawo Version page first"
         return {"omc_version": None, "library_dir": None, "can_read": False, "can_compile": False,
-                "read_problems": [reason], "compile_problems": []}
-    return _toolchain(session).to_dict()
+                "read_problems": [reason], "compile_problems": [], "sources": None}
+    # sources: the Modelica folder of the sources it was built from, if any.
+    return {**_toolchain(session).to_dict(), "sources": sources_of(session.dynawo_executable)}
 
 
 @router.get("/draft")

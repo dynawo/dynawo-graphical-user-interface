@@ -19,6 +19,7 @@ const { Text } = Typography
 interface FolderBarProps {
   folder: FolderInfo
   dynawoLibrary: string
+  dynawoSources: string | null  // library of the sources the Dynawo was built from
   busy: boolean
   copying: boolean  // the copy of the library is being set
   onCopying: (copying: boolean) => void
@@ -28,10 +29,11 @@ interface FolderBarProps {
 }
 
 /** The folder the models are read from. */
-export function FolderBar({ folder, dynawoLibrary, busy, copying, onCopying, onFolder, onCopy, onReload }: FolderBarProps) {
+export function FolderBar({ folder, dynawoLibrary, dynawoSources, busy, copying, onCopying, onFolder, onCopy, onReload }: FolderBarProps) {
   const [picking, setPicking] = useState(false)
   const [copyName, setCopyName] = useState('dynawo_library')
   const inDynawo = isInside(folder.folder, dynawoLibrary)
+  const inSources = dynawoSources !== null && isInside(folder.folder, dynawoSources)
   return (
     <Card size="small" style={{ marginBottom: 16 }}>
       <Space orientation="vertical" style={{ width: '100%' }}>
@@ -39,6 +41,7 @@ export function FolderBar({ folder, dynawoLibrary, busy, copying, onCopying, onF
           <Text>Modelica folder</Text>
           <Text code>{folder.folder}</Text>
           {folder.default && <Text type="secondary">library of the selected Dynawo</Text>}
+          {inSources && <Text type="secondary">library of the sources of the selected Dynawo</Text>}
           <Button size="small" icon={<FolderOpenOutlined />} disabled={busy} onClick={() => setPicking(true)}>Choose…</Button>
           {!folder.default && (
             <Button size="small" icon={<UndoOutlined />} disabled={busy} onClick={() => onFolder('')}>Library of the Dynawo</Button>
@@ -50,9 +53,21 @@ export function FolderBar({ folder, dynawoLibrary, busy, copying, onCopying, onF
         {!folder.default && folder.library_dir !== folder.folder && (
           <Text type="secondary" style={{ fontSize: 12 }}>Its models are added to the library in {folder.library_dir}</Text>
         )}
+        {inDynawo && dynawoSources !== null && (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            This Dynawo was built from sources: their library, in <Text code style={{ fontSize: 12 }}>{dynawoSources}</Text>,
+            is the one to change.{' '}
+            <Button size="small" type="link" icon={<FolderOpenOutlined />} style={{ padding: 0, height: 'auto', fontSize: 12 }}
+              disabled={busy} onClick={() => onFolder(dynawoSources)}>
+              Read the library of its sources
+            </Button>
+          </Text>
+        )}
         {inDynawo && (
           <Text type="secondary" style={{ fontSize: 12 }}>
-            Changes made in this folder are lost if this Dynawo is installed again, and every later assembly uses them.{' '}
+            {dynawoSources !== null
+              ? 'Changes made in this folder are overwritten at the next build of the sources, and every later assembly uses them.'
+              : 'Changes made in this folder are lost if this Dynawo is installed again, and every later assembly uses them.'}{' '}
             <Button size="small" type="link" icon={<CopyOutlined />} style={{ padding: 0, height: 'auto', fontSize: 12 }}
               disabled={busy} onClick={() => onCopying(true)}>
               Make a copy to work on…
@@ -77,7 +92,9 @@ export function FolderBar({ folder, dynawoLibrary, busy, copying, onCopying, onF
       </Space>
       <Modal title="Modelica folder" open={picking} footer={null} width={640} destroyOnHidden onCancel={() => setPicking(false)}>
         <Text type="secondary">
-          A Dynawo library (or a folder of one) is read in place of the one of the selected Dynawo; the models of any
+          The folder can be anywhere, not only in the selected Dynawo. A Dynawo library (a folder holding{' '}
+          <Text code>Dynawo/package.mo</Text>, e.g. a copy, or <Text code>dynawo/sources/Models/Modelica</Text> of a
+          Dynawo clone), or a folder of one, is read in place of the library of the selected Dynawo; the models of any
           other folder are added to it.
         </Text>
         <div style={{ marginTop: 12 }}>

@@ -319,7 +319,7 @@ export default function ModelAssembly() {
       {availability?.can_read && (
         <>
           {library && (
-            <FolderBar folder={library} dynawoLibrary={availability.library_dir ?? ''} busy={busy}
+            <FolderBar folder={library} dynawoLibrary={availability.library_dir ?? ''} dynawoSources={availability.sources} busy={busy}
               copying={copying} onCopying={setCopying}
               onCopy={(parent, name) => read(() => client.post(`${API}/copy-library`, { parent, name }))}
               onReload={() => read(() => client.post(`${API}/reload`))}
@@ -415,7 +415,7 @@ export default function ModelAssembly() {
             <ModelAssemblyResult draft={draft} built={built} issues={checked.of === wanted ? checked.issues : null}
               usability={checked.of === wanted ? checked.usability : null} onRename={renames => update(d => renameUnits(d, renames))}
               openInit={built ? openInitInputs(suggested.data.init_connect, built.inits) : []} fileProblem={needs.length > 0 ? `${needs.map(needText).join(', ')}: see "Files of the models"` : null}
-              compileProblems={availability.compile_problems} onSaved={name => { update(d => ({ ...d, saved: name })); setSaves(n => n + 1) }}
+              compileProblems={availability.compile_problems} dynawoSources={availability.sources} onSaved={name => { update(d => ({ ...d, saved: name })); setSaves(n => n + 1) }}
               onCompiled={() => { setReading(n => n + 1); setSaves(n => n + 1) }} />
           )}
         </>
