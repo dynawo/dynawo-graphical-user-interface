@@ -871,8 +871,15 @@ By default the page reads the Modelica library of the selected Dynawo
     Dynawo. This is the usual case for a model written in OMEdit;
   \item \textbf{another Dynawo library} (a folder holding \code{Dynawo/package.mo},
     or a folder inside one): it is read \emph{instead of} the library of the
-    Dynawo, e.g.\ a copy you modify, or the library of your Dynawo sources.
+    Dynawo, e.g.\ a copy you modify, or the library of your Dynawo sources
+    (\code{dynawo/sources/Models/Modelica} of a Dynawo clone).
 \end{itemize}
+
+The folder can be anywhere: it does not have to be in the selected Dynawo.
+When the selected Dynawo was built from a clone (e.g.\ its \code{deploy}
+folder), its \code{ddb} is a copy made by the build: the page shows the library
+of the clone, with \textbf{Read the library of its sources}. That library may
+hold changes not built yet: the assembly then uses them.
 
 \textbf{Library of the Dynawo} goes back to the default. \textbf{Reload} reads
 the files again after you changed them in OMEdit: connections to variables that
@@ -882,7 +889,7 @@ your folder does not prevent reading the others).
 
 \begin{warnbox}
 Changing a file inside the library of the Dynawo (\code{<dynawo>/ddb/Dynawo})
-is lost when that Dynawo is installed again, and every later assembly uses the
+is lost when that Dynawo is installed again (or built again, for a deploy), and every later assembly uses the
 changed file. \textbf{Make a copy to work on\ldots} copies the library to a
 folder of your choice and reads the copy. Changing a model of the library does
 not change the models already compiled in that Dynawo.
@@ -1030,8 +1037,12 @@ here: values belong to a case.
   \item[Name] A name of a model shipped with Dynawo is refused. A name already
     added by the GUI is replaced after confirmation.
   \item[\textbf{Add to the Dynawo sources\ldots}] \mbox{}\\ For a model to be built with
-    Dynawo itself: choose your Dynawo source folder (any folder in it). The
-    window shows the new \code{PreassembledModels/<name>.xml} (with the
+    Dynawo itself: choose your Dynawo sources, i.e.\ the folder of a Dynawo
+    git clone or any folder in it (not a Modelica library such as
+    \code{ddb}, nor an installed Dynawo: they cannot build it). When the
+    selected Dynawo was built from a clone (e.g.\ its \code{deploy} folder),
+    the window opens on that clone; \textbf{Other sources\ldots} changes it.
+    The window shows the new \code{PreassembledModels/<name>.xml} (with the
     licence header and an optional description) and the line added to
     \code{PreassembledModels/CMakeLists.txt}. For the models it uses, it
     lists what is missing in the sources, and proposes the lines missing in

@@ -9,7 +9,7 @@
 //
 
 import { useEffect, useState } from 'react'
-import { Alert, Button, Checkbox, Collapse, Input, Modal, Space, Spin, Typography, theme } from 'antd'
+import { Alert, Button, Checkbox, Collapse, Input, Modal, Space, Spin, Tag, Typography, theme } from 'antd'
 import { FolderOpenOutlined } from '@ant-design/icons'
 import DirectoryPicker from './DirectoryPicker'
 import client from '../api/client'
@@ -26,6 +26,7 @@ const FOLDER_KEY = 'model_assembly_sources'
 interface Props {
   assembly: string  // JSON of the assembly
   name: string
+  built: string | null  // the sources the selected Dynawo was built from
   onClose: () => void
 }
 
@@ -44,8 +45,9 @@ function Added({ lines }: { lines: SourceLine[] }) {
 }
 
 /** Adds the assembly to a Dynawo source tree: shows the changes, then makes them. */
-export default function ModelAssemblySources({ assembly, name, onClose }: Props) {
-  const [folder, setFolder] = useState(() => localStorage.getItem(FOLDER_KEY))
+export default function ModelAssemblySources({ assembly, name, built, onClose }: Props) {
+  // Starts with the sources of the selected Dynawo, else the last ones chosen.
+  const [folder, setFolder] = useState(() => built ?? localStorage.getItem(FOLDER_KEY))
   const [description, setDescription] = useState('')
   // The plan, for `of`.
   const [shown, setShown] = useState<{ of: string; plan: SourcesPlan } | null>(null)
@@ -58,7 +60,7 @@ export default function ModelAssemblySources({ assembly, name, onClose }: Props)
 
   const wanted = JSON.stringify({ ...JSON.parse(assembly), path: folder, description })
   useEffect(() => {
-    if (folder === null || written) return
+    if (!folder || written) return
     let dropped = false
     const timer = setTimeout(() => {
       client.post<SourcesPlan>(`${API}/plan`, JSON.parse(wanted))
@@ -112,7 +114,12 @@ export default function ModelAssemblySources({ assembly, name, onClose }: Props)
         )}
         {!written && folder === null && (
           <>
-            <Text type="secondary">Choose the folder of the Dynawo sources, or any folder in them.</Text>
+            <Text type="secondary">
+              Choose your Dynawo sources: the folder of a Dynawo git clone, or any folder in it. The model is
+              added to its <Text code>dynawo/sources/Models/Modelica/PreassembledModels</Text>, to be built with
+              Dynawo. Not a Modelica library (the <Text code>ddb</Text> folder or a copy of it), nor an
+              installed Dynawo: they cannot build it.
+            </Text>
             <DirectoryPicker onCancel={onClose} onSelect={setFolder} />
           </>
         )}
@@ -121,6 +128,7 @@ export default function ModelAssemblySources({ assembly, name, onClose }: Props)
             <Space wrap>
               <Text code>{plan?.modelica ?? folder}</Text>
               {plan?.version && <Text type="secondary">Dynawo {plan.version}</Text>}
+              {plan && plan.modelica === built && <Tag color="blue">sources of the selected Dynawo</Tag>}
               <Button size="small" icon={<FolderOpenOutlined />} onClick={() => { setFolder(null); setError(null) }}>Other sources…</Button>
             </Space>
             {failure && <Alert type="error" showIcon description={failure} />}
