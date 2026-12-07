@@ -395,8 +395,8 @@ def make_plan(path: str, assembly: Assembly, description: str, inspector: Modeli
     modelica = find_sources(path)
     classes = inspector.classes()
     names = used_models(assembly, inspector)
-    own = {n: (classes[n].file, bases) for n, bases in names.items()
-           if n in classes and own_model(classes[n].file, modelica, inspector.toolchain.library_dir)}
+    own = {n: (classes[n].file, bases) for n, bases in names.items() if n in classes
+           and os.path.isfile(classes[n].file) and own_model(classes[n].file, modelica, inspector.toolchain.library_dir)}
     copies, renames, problems = plan_copies(modelica, own, packages or {})
     # Library models read elsewhere than in the sources.
     library = library_copies(modelica, {n: classes[n].file for n in names if n in classes and n not in own

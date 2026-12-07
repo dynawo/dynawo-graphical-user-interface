@@ -10,6 +10,7 @@
 
 """Tests of the /api/model-assembly routes, with a fake OMC."""
 
+import hashlib
 import threading
 import time
 
@@ -574,3 +575,43 @@ def test_assembly_with_errors_is_not_added_to_the_sources(client, dynawo, tmp_pa
     make_sources(tmp_path / "src")
     for name in ("Bad name", "../out", "Modelica"):
         assert _sources(client, "add", tmp_path / "src", name).status_code == 422
+
+
+def _remembered(client):
+    return client.get("/api/model-assembly/availability").json()["sources"]
+
+
+def test_sources_are_remembered_only_when_chosen_or_added_to(client, dynawo, tmp_path):
+    modelica = make_sources(tmp_path / "src")
+    # Opened on them, not chosen: the window may have started on the last folder of the browser.
+    assert _sources(client, "plan", modelica).status_code == 200 and _remembered(client) is None
+    _sources(client, "plan", modelica, remember=True)
+    assert _remembered(client) == {"modelica": str(modelica), "built": False}
+
+    answer = client.delete("/api/model-assembly/sources/remembered").json()
+    assert answer["sources"] is None and _remembered(client) is None
+    plan = _sources(client, "plan", modelica).json()
+    _sources(client, "add", modelica, token=plan["token"])
+    assert _remembered(client)["modelica"] == str(modelica)
+
+
+def test_sources_moved_since_are_no_longer_given(client, dynawo, tmp_path):
+    modelica = make_sources(tmp_path / "src")
+    _sources(client, "plan", modelica, remember=True)
+    (tmp_path / "src").rename(tmp_path / "moved")
+    assert _remembered(client) is None
+
+
+def test_files_written_on_the_page_are_remembered(client, dynawo):
+    from backend.user_config import get_written_files
+    client.put("/api/model-assembly/files/mandatory", json={"name": "Dynawo.Gen", "token": None})
+    written = dynawo.library / "Gen.mandatoryParam"
+    assert get_written_files() == {str(written.resolve()): hashlib.sha256(written.read_bytes()).hexdigest()}
+
+
+def test_check_in_the_sources_writes_nothing_there(client, dynawo, tmp_path):
+    modelica = make_sources(tmp_path / "src")
+    before = sorted(str(p) for p in modelica.rglob("*"))
+    answer = _sources(client, "check", modelica)
+    assert answer.status_code == 200 and isinstance(answer.json()["problems"], list)
+    assert sorted(str(p) for p in modelica.rglob("*")) == before
