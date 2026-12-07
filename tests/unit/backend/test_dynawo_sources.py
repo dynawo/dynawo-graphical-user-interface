@@ -26,6 +26,7 @@ from backend.dynawo_sources import (
     find_sources,
     make_plan,
     source_xml,
+    sources_of,
     sources_version,
 )
 from backend.model_assembly import Assembly, Connection, Unit, from_xml
@@ -305,3 +306,82 @@ def test_nothing_is_written_when_a_file_to_complete_changed(modelica, incomplete
     with pytest.raises(SourcesConflict):
         apply_plan(_plan(modelica, assembly, inspector), shown, False)
     assert not (modelica / "PreassembledModels" / "GenB.xml").exists()
+
+
+# ── Copies ───────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def own_inspector(tmp_path):
+    """The page reading a folder of the user: MyGen, extending Alternator, with its .extvar."""
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "MyGen.mo").write_text("model MyGen\n  extends Dynawo.Machines.Alternator;\nend MyGen;\n")
+    (own / "MyGen.extvar").write_text("<external_variables/>\n")
+    models = {"MyGen": (str(own / "MyGen.mo"), [{"$kind": "extends", "baseClass": {
+                  "name": ALTERNATOR, "restriction": "model", "elements": []}}]),
+              ALTERNATOR: ("/dyn/ddb/Dynawo/Machines/Alternator.mo", [])}
+    tools = Toolchain("/dyn", "/dyn/OpenModelica", "1.24.5", "/dyn/ddb")
+    folder = ModelicaFolder(str(own), "/dyn/ddb", (str(own / "MyGen.mo"),))
+    return ModelicaInspector(tools, folder, lambda _t: FakeOmc(models))
+
+
+def test_own_model_is_copied_with_the_lines_it_needs(modelica, own_inspector):
+    (modelica / "Dynawo" / "Machines" / "package.mo").write_text("")
+    plan = make_plan(str(modelica), Assembly("MyAssembly", [Unit("gen", "MyGen")]), "", own_inspector)
+    assert [(c.id, c.name) for c in plan.copies] == [("copy:MyGen", "Dynawo.Machines.MyGen")]
+    assert plan.assembly.units == [Unit("gen", "Dynawo.Machines.MyGen")] and b'name="Dynawo.Machines.MyGen"' in plan.xml
+    needs = {i.message: i.fix.needs for i in plan.issues if i.fix}
+    assert needs == {"MyGen.mo is not in Dynawo/Machines/CMakeLists.txt": "copy:MyGen",
+                     "MyGen.extvar is not in Dynawo/Machines/CMakeLists.txt": "copy:MyGen",
+                     "MyGen is not in Dynawo/Machines/package.order": "copy:MyGen"}
+
+    apply_plan(plan, plan.token, False, list(plan.fixes), ["copy:MyGen"])
+    machines = modelica / "Dynawo" / "Machines"
+    assert (machines / "MyGen.mo").read_text().startswith("within Dynawo.Machines;")
+    assert "  MyGen.mo\n  MyGen.extvar\n" in (machines / "CMakeLists.txt").read_text()
+    assert (machines / "package.order").read_text() == "Alternator\nMyGen\n"
+    again = make_plan(str(modelica), Assembly("MyAssembly", [Unit("gen", "MyGen")]), "", own_inspector)
+    assert (again.copies, again.issues, again.xml_state) == ([], [], "same")
+
+
+def test_copy_refused_takes_its_lines_with_it(modelica, own_inspector):
+    (modelica / "Dynawo" / "Machines" / "package.mo").write_text("")
+    plan = make_plan(str(modelica), Assembly("MyAssembly", [Unit("gen", "MyGen")]), "", own_inspector)
+    written = apply_plan(plan, plan.token, False, list(plan.fixes), [])
+    assert written == [plan.xml_path, plan.cmake_path] and not (modelica / "Dynawo/Machines/MyGen.mo").exists()
+
+
+def test_own_model_without_package_cannot_be_added(modelica, own_inspector):
+    plan = make_plan(str(modelica), Assembly("MyAssembly", [Unit("gen", "MyGen")]), "", own_inspector)
+    assert [(c.name, c.files) for c in plan.copies] == [(None, ())] and plan.packages == ["Dynawo"]
+    with pytest.raises(SourcesError, match="Choose the package"):
+        apply_plan(plan, plan.token, False, [], ["copy:MyGen"])
+    chosen = make_plan(str(modelica), Assembly("MyAssembly", [Unit("gen", "MyGen")]), "", own_inspector,
+                       {"MyGen": "Dynawo"})
+    assert chosen.copies[0].name == "Dynawo.MyGen"
+
+
+def test_nothing_is_written_when_a_file_copied_changed(modelica, own_inspector):
+    (modelica / "Dynawo" / "Machines" / "package.mo").write_text("")
+    shown = make_plan(str(modelica), Assembly("MyAssembly", [Unit("gen", "MyGen")]), "", own_inspector).token
+    (modelica / "Dynawo" / "Machines" / "MyGen.extvar").write_text("<external_variables/>\n")
+    with pytest.raises(SourcesConflict):
+        plan = make_plan(str(modelica), Assembly("MyAssembly", [Unit("gen", "MyGen")]), "", own_inspector)
+        apply_plan(plan, shown, False, [], ["copy:MyGen"])
+    assert not (modelica / "Dynawo/Machines/MyGen.mo").exists()
+
+
+def test_sources_of_a_dynawo_built_in_them(modelica, tmp_path):
+    deploy = tmp_path / "src" / "deploy" / "gcc11" / "shared" / "dynawo"
+    deploy.mkdir(parents=True)
+    assert sources_of(str(deploy / "dynawo.sh")) is None  # not a clone: may be beside another tree
+    (tmp_path / "src" / ".git").mkdir()
+    assert sources_of(str(deploy / "dynawo.sh")) == str(modelica)
+
+
+@pytest.mark.parametrize("file,what", [("Dynawo/package.mo", "a Modelica library"), ("dynawo.sh", "an installed Dynawo")])
+def test_folder_that_is_a_library_or_an_installed_dynawo(tmp_path, file, what):
+    (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / file).write_text("")
+    with pytest.raises(SourcesError, match=f"is {what}"):
+        find_sources(str(tmp_path))
