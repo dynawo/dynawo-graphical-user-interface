@@ -89,13 +89,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY docker/docker-prefetch-releases.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-prefetch-releases.sh
 
+# Only the last two versions, and the one with OpenModelica to compile models:
+# the others can still be downloaded from the GUI. Empty: all of them.
+ARG DYNAWO_VERSIONS="master master_omc 1.8.0"
+ARG DYNAFLOW_VERSIONS="master 1.8.0"
+
 # Separate COPY/RUN pairs so adding a Dynawo version does not invalidate the
 # DynaFlow download, and vice versa.
 COPY resources/dynawo_versions.json /tmp/dynawo_versions.json
-RUN docker-prefetch-releases.sh /tmp/dynawo_versions.json /opt/dynawo-preinstalled
+RUN docker-prefetch-releases.sh /tmp/dynawo_versions.json /opt/dynawo-preinstalled "$DYNAWO_VERSIONS"
 
 COPY resources/dynaflow_versions.json /tmp/dynaflow_versions.json
-RUN docker-prefetch-releases.sh /tmp/dynaflow_versions.json /opt/dynaflow-preinstalled
+RUN docker-prefetch-releases.sh /tmp/dynaflow_versions.json /opt/dynaflow-preinstalled "$DYNAFLOW_VERSIONS"
 
 
 # ─── runtime stage ────────────────────────────────────────────────────────────
@@ -113,12 +118,21 @@ ENV DEBIAN_FRONTEND=noninteractive
 # this app. curl and unzip are deliberately absent: backend/download_manager.py
 # fetches with urllib.request and extracts with zipfile, both stdlib.
 # ca-certificates is required — those downloads are HTTPS.
+#
+# Model Assembly: the OpenModelica of the "omc" Dynawo releases needs libcurl4
+# and libopenblas0 to start, and compiling a model (generate-preassembled)
+# needs g++, cmake and make.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 \
         libgomp1 \
         libgfortran5 \
         libatomic1 \
         ca-certificates \
+        libcurl4 \
+        libopenblas0 \
+        g++ \
+        cmake \
+        make \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /opt/venv /opt/venv

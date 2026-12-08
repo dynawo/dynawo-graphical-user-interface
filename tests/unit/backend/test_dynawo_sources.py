@@ -24,6 +24,7 @@ from backend.dynawo_sources import (
     apply_plan,
     check_model,
     find_sources,
+    host_path,
     make_plan,
     source_xml,
     sources_of,
@@ -385,3 +386,16 @@ def test_folder_that_is_a_library_or_an_installed_dynawo(tmp_path, file, what):
     (tmp_path / file).write_text("")
     with pytest.raises(SourcesError, match=f"is {what}"):
         find_sources(str(tmp_path))
+
+
+@pytest.mark.parametrize("host,path,expected", [
+    ("C:\\Users\\me\\work", "/data/work/dynawo", "C:\\Users\\me\\work\\dynawo"),
+    ("/home/me/work", "/data/work/dynawo/sub", "/home/me/work/dynawo/sub"),
+    ("/home/me/work", "/data/work", "/home/me/work"),
+    ("/home/me/work", "/data/workshop/dynawo", "/data/workshop/dynawo"),
+    ("", "/data/work/dynawo", "/data/work/dynawo"),
+])
+def test_paths_of_the_work_folder_as_the_host_sees_them(monkeypatch, host, path, expected):
+    monkeypatch.setenv("GUI_WORK_DIR", "/data/work")
+    monkeypatch.setenv("HOST_WORK_DIR", host)
+    assert host_path(path) == expected
