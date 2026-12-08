@@ -172,8 +172,10 @@ Python dependencies, and runs \code{npm install} for the frontend. It is
 idempotent and safe to re-run.
 
 \code{run.sh} launches the FastAPI backend and the Vite development server
-together, waits until the frontend is ready, prints the URL to open, and shuts
-both servers down cleanly on \code{Ctrl+C}. Environment variables
+together, waits until both are ready, prints the URL to open, and shuts
+both servers down cleanly on \code{Ctrl+C}. When port 8000 (backend) or 5173
+(frontend) is taken by another program, it says so and uses the next free one:
+open the URL it prints. Environment variables
 (Section~\ref{sec:deploy}) are passed through, e.g.\
 \code{SESSION\_TTL=7200 ./run.sh}.
 
@@ -2124,8 +2126,13 @@ The same tests run on GitHub on every push. A pull request towards
 \section{Troubleshooting}
 
 \begin{description}[leftmargin=2em]
-  \item[Page is blank on first load] Ensure the FastAPI server is running on
-    port 8000 and reachable from the browser.
+  \item[Page is blank on first load] Ensure the FastAPI server is running and
+    reachable from the browser. \code{run.sh} prints the ports it uses: when
+    8000 or 5173 is taken by another program, it takes the next free one.
+  \item[No Dynawo version listed, pages empty] Another program answers on the
+    backend's port. \code{run.sh} avoids it; when starting the servers by hand,
+    check that \code{http://localhost:8000/api/health} answers
+    \code{\{"status":"ok"\}}.
   \item[Simulation fails --- \emph{command not found}] Verify the correct
     Dynawo version is selected (\emph{in use}) on the \textbf{Dynawo Version}
     page.
