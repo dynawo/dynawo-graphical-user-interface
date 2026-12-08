@@ -25,6 +25,7 @@
 #
 # Settings come from the environment or a .env file at the repository root:
 #   GUI_PORT             host port to serve on            (default 8080)
+#   WORK_DIR             folder shared with the app       (default ./work)
 #   SESSION_TTL          backend session lifetime         (default 3600)
 #   MAX_CONCURRENT_SIMS  parallel simulation limit        (default 4)
 #   HTTP_PROXY/HTTPS_PROXY/NO_PROXY   inherited for builds and for the app
@@ -177,6 +178,18 @@ fi
 PORT="${PORT:-8080}"
 URL="http://localhost:${PORT}"
 
+# The work folder shared with the app, as an absolute path: the app shows it in
+# the git commands it gives. Created here, so that it belongs to the user.
+WORK="${WORK_DIR:-}"
+if [ -z "$WORK" ] && [ -f "$ROOT/.env" ]; then
+    WORK="$(sed -n 's/^[[:space:]]*WORK_DIR[[:space:]]*=[[:space:]]*\([^#]*[^[:space:]#]\).*/\1/p' "$ROOT/.env" | tail -1)"
+fi
+WORK="${WORK:-$ROOT/work}"
+case "$WORK" in /*) ;; *) WORK="$ROOT/$WORK" ;; esac
+mkdir -p "$WORK"
+export WORK_DIR="$WORK"
+ok "Work folder (your models, your Dynawo clone): $WORK_DIR"
+
 # --- build and start ---------------------------------------------------------
 
 if [ "$NEEDS_BUILD" -eq 1 ]; then
@@ -225,6 +238,7 @@ if [ "$READY" -eq 1 ]; then
     printf '\033[1;32m════════════════════════════════════════════════════════\033[0m\n'
     printf '\033[1;32m  ✓  Dynawo GUI is running\033[0m\n\n'
     printf '     Open  \033[1;36m%s\033[0m  in your browser\n\n' "$URL"
+    printf '     Work folder        %s\n' "$WORK_DIR"
     printf '     Stop it with       ./docker/stop.sh\n'
     printf '     Follow the logs    %s logs -f\n' "${COMPOSE[*]}"
     printf '\033[1;32m════════════════════════════════════════════════════════\033[0m\n'

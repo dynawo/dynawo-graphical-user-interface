@@ -42,11 +42,20 @@ services:
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       NO_PROXY: ${NO_PROXY:-}
+      # The work folder below, inside and on the host: the git commands of the
+      # Model Assembly page are run on the host, with its paths. The launchers
+      # set WORK_DIR to an absolute path.
+      GUI_WORK_DIR: /data/work
+      HOST_WORK_DIR: ${WORK_DIR:-}
     volumes:
       # Persist downloaded Dynawo versions + user config across restarts.
       # Removing this volume (docker compose down -v) means downloading Dynawo
       # again on next start.
       - dynawo-data:/data
+      # Work folder shared with the host, where the folder pickers open: your
+      # own Modelica models, your Dynawo clone. Create it before starting
+      # (the launchers do), or Docker creates it owned by root on Linux.
+      - ${WORK_DIR:-./work}:/data/work
     expose:
       - "8000"
     healthcheck:

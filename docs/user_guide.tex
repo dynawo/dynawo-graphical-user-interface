@@ -228,14 +228,26 @@ Python dependencies, e.g.\ \code{h5py} for HDF5 curves), which needs network
 access.
 
 \begin{notebox}
-No Dynawo download is needed in this mode. Every release listed in
-\code{resources/dynawo\_versions.json} and
-\code{resources/dynaflow\_versions.json} is already inside the image, so the
-\textbf{Dynawo Version} and \textbf{DynaFlow Launcher} pages show them as
-available immediately and the application works without internet access.
+No Dynawo download is needed in this mode. The last two releases of Dynawo and
+of DynaFlow Launcher, and \code{master\_omc} (Dynawo with OpenModelica, to
+compile models), are already inside the image, so the \textbf{Dynawo Version}
+and \textbf{DynaFlow Launcher} pages show them as available immediately and
+the application works without internet access. The older ones can be
+downloaded from these pages.
 Simulation results and settings are kept in a Docker volume and survive
 restarts.
 \end{notebox}
+
+\paragraph{Work folder.} The application runs in a container: it sees the
+files of your machine only through the \emph{work folder}, a folder of your
+machine shared with it. By default it is the \code{work} folder next to the
+launcher, created at the first start; set \code{WORK\_DIR} (in the environment
+or in a \code{.env} file next to \code{docker-compose.yml}) to use another one,
+e.g.\ \code{WORK\_DIR=C:\textbackslash Users\textbackslash me\textbackslash dynawo\_work}.
+The launcher prints it when it starts. Put there what the application has to
+read or write on your machine, such as your own Modelica models or your clone
+of Dynawo (Section~\ref{sec:modelassemblydocker}). In the folder pickers of the
+application, it is the \code{work} folder (\code{/data/work} in the container).
 
 \subsection{Installing dependencies}
 
@@ -377,10 +389,10 @@ rest of the interface remains usable. Once extraction is complete a
 \textbf{Use this version} button activates it immediately.
 
 \begin{notebox}
-Running under Docker (Section~\ref{sec:dockerquickstart}), every version
-is already installed and listed as available, so no download is needed --- just
-click \textbf{Use}. Downloading remains available for a build that is not
-included. Versions that ship with the image cannot be removed:
+Running under Docker (Section~\ref{sec:dockerquickstart}), the last two
+versions and \code{master\_omc} are already installed and listed as available,
+so no download is needed --- just click \textbf{Use}. Downloading remains
+available for the older ones. Versions that ship with the image cannot be removed:
 \textbf{Remove} reports that they are part of the application.
 \end{notebox}
 
@@ -792,8 +804,8 @@ edits a \code{.mo} file.
     machine, and no space in the path of the Dynawo folder. Without them the
     page can still read and combine models, but not compile them; it says
     what is missing.
-  \item \textbf{Linux only for now}: the Docker image has neither OpenModelica
-    nor a compiler.
+  \item \textbf{In Docker}, everything is in the image: see
+    Section~\ref{sec:modelassemblydocker}.
 \end{itemize}
 
 The page reads the models with the OpenModelica of the selected Dynawo. The
@@ -1204,6 +1216,31 @@ Remembered & \code{\textasciitilde/.config/dynawo\_ihm/config.json}: the
 
 Installing a Dynawo again removes the models added to it: compile them again
 from \textbf{Saved models}.
+
+\subsection{In Docker}
+\label{sec:modelassemblydocker}
+
+The image holds \code{master\_omc}, OpenModelica's libraries and the compiler:
+select \code{master\_omc} on the \textbf{Dynawo Version} page, and the page
+works as described above. Four things differ:
+
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{Your files are in the work folder}
+    (Section~\ref{sec:dockerquickstart}): your own Modelica models and your
+    clone of Dynawo must be there to be chosen, as Modelica folder or in
+    \textbf{Add to the Dynawo sources\ldots}. Files written there by the
+    application belong to you, as if you had written them.
+  \item \textbf{Compiled models are kept} in the data of the application,
+    next to the models of the image, after an update of the application too
+    (only \code{docker compose down -v} removes them).
+  \item \textbf{The library of the Dynawo of the image cannot be changed}: to
+    change a library model or write its \code{.extvar} or
+    \code{.mandatoryParam}, first \textbf{Make a copy to work on\ldots} in the
+    work folder, and read the copy.
+  \item \textbf{Git runs on your machine}, not in the container: the git
+    commands the window gives use the paths of your machine. On Windows, run
+    them in PowerShell or Git Bash.
+\end{itemize}
 
 \subsection{Testing it and reporting a problem}
 

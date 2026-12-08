@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  buildConnections, byUnit, candidateGroups, changesSources, chosenCopies, chosenFixes, gitCommands, extvarNeed, failureHints, fileNeeds, filesToWrite, needText, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
+  buildConnections, byUnit, candidateGroups, changesSources, chosenCopies, chosenFixes, gitCommands, onHost, extvarNeed, failureHints, fileNeeds, filesToWrite, needText, isInside, mandatoryNeed, needOf, openInitInputs, variableProblem, variablesToWrite, withNeed, choose, connectedPorts, isChosen, isMainRow, modelTree, packageKeys, placeIssues, proposedInit,
   removeUnit, renameUnit, renameUnits, savedState, searchXml, singlePackages, sourceOf, splitPort, staleChoices, EMPTY_DRAFT,
   type Compilation, type Connector, type Draft, type EditedVariable, type FileStates, type Row, type SavedModel, type SourcesPlan,
 } from './modelAssembly'
@@ -283,7 +283,7 @@ describe('assemblies of a folder', () => {
 describe('plan of the sources', () => {
   const plan = (extra: Partial<SourcesPlan>): SourcesPlan => ({
     modelica: '', version: null, dynawo_version: null, xml_path: '', xml: '', xml_state: 'same', cmake_path: '', cmake: [], token: '', issues: [],
-    copies: [], packages: [], repository: null, ...extra,
+    copies: [], packages: [], repository: null, repository_host: null, ...extra,
   })
 
   it('changes something unless the assembly is already there and listed', () => {
@@ -321,5 +321,12 @@ describe('plan of the sources', () => {
     expect(gitCommands('/s', [], 'M', '').split('\n')[1]).toBe('git checkout -b NUMBER_add_M')
     expect(gitCommands('/s', [], 'M', '42', 'me').split('\n').slice(4)).toEqual([
       'git remote add fork https://github.com/me/dynawo.git', 'git push -u fork 42_add_M'])
+  })
+
+  it('gives the paths of the host when the GUI runs in Docker', () => {
+    expect(gitCommands('/data/work/dynawo', [], 'M', '42', null, 'C:\\me\\work\\dynawo').split('\n')[0])
+      .toBe("cd 'C:\\me\\work\\dynawo'")
+    expect(onHost('/data/work/dynawo/a/M.xml', '/data/work/dynawo', 'C:\\me\\work\\dynawo')).toBe('C:\\me\\work\\dynawo\\a\\M.xml')
+    expect(onHost('/data/work/dynawo/a/M.xml', '/data/work/dynawo', '/home/me/work/dynawo')).toBe('/home/me/work/dynawo/a/M.xml')
   })
 })

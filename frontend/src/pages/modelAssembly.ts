@@ -434,6 +434,7 @@ export interface SourcesPlan {
   token: string; issues: SourceIssue[]
   copies: SourceCopy[]; packages: string[]  // packages: those an own model can go to
   repository: string | null  // top of the git clone
+  repository_host: string | null  // the same, as the host sees it when the GUI runs in Docker
 }
 
 /** Copies of own models made, by id: those not refused, with a package. */
@@ -452,17 +453,25 @@ export const changesSources = (plan: SourcesPlan, refused: Set<string>) =>
   plan.xml_state !== 'same' || plan.cmake.length > 0 || chosenFixes(plan, refused).length > 0
   || chosenCopies(plan, refused).length > 0
 
+/** A file of the clone as the host sees it: `host` is the top of the clone there. */
+export function onHost(file: string, repository: string, host: string): string {
+  if (!file.startsWith(`${repository}/`)) return file
+  const separator = host.includes('\\') || /^[A-Za-z]:/.test(host) ? '\\' : '/'
+  return host.replace(/[\\/]+$/, '') + separator + file.slice(repository.length + 1).split('/').join(separator)
+}
+
 /** Git commands to commit and push the files written, from the top of the clone, with a branch named after
- * the Dynawo issue, as Dynawo asks. `fork`: the GitHub login whose fork is pushed to; null for dynawo/dynawo. */
+ * the Dynawo issue, as Dynawo asks. `fork`: the GitHub login whose fork is pushed to; null for dynawo/dynawo.
+ * `host`: the top of the clone as the host sees it, where the commands are run. */
 export function gitCommands(repository: string, written: string[], name: string, issue: string,
-  fork: string | null = null): string {
+  fork: string | null = null, host: string = repository): string {
   const relative = written.map(f => (f.startsWith(`${repository}/`) ? f.slice(repository.length + 1) : f))
   const quote = (path: string) => (/^[\w./-]+$/.test(path) ? path : `'${path.replace(/'/g, "'\\''")}'`)
   const number = /^\d+$/.test(issue) ? issue : 'NUMBER'
   const branch = `${number}_add_${name}`
   const login = fork && /^[\w-]+$/.test(fork) ? fork : 'YOUR_LOGIN'
   return [
-    `cd ${quote(repository)}`,
+    `cd ${quote(host)}`,
     `git checkout -b ${branch}`,
     `git add ${relative.map(quote).join(' ')}`,
     `git commit -m "Add the preassembled model ${name}"`,

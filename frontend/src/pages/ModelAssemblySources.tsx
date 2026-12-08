@@ -14,7 +14,7 @@ import { FolderOpenOutlined, SafetyCertificateOutlined } from '@ant-design/icons
 import DirectoryPicker from './DirectoryPicker'
 import client from '../api/client'
 import { errorDetail, errorStatus } from '../api/errors'
-import { changesSources, chosenCopies, chosenFixes, gitCommands, type SourceCopy, type SourceLine, type SourcesPlan } from './modelAssembly'
+import { changesSources, chosenCopies, chosenFixes, gitCommands, onHost, type SourceCopy, type SourceLine, type SourcesPlan } from './modelAssembly'
 
 const { Paragraph, Text } = Typography
 
@@ -66,7 +66,7 @@ export default function ModelAssemblySources({ assembly, name, built, onClose }:
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState<{ of: string; message: string } | null>(null)
   const [writing, setWriting] = useState(false)
-  const [written, setWritten] = useState<{ files: string[]; repository: string | null } | null>(null)
+  const [written, setWritten] = useState<{ files: string[]; repository: string | null; host: string | null } | null>(null)
   // Lines and copies proposed that the user does not want.
   const [refused, setRefused] = useState<Set<string>>(new Set())
   // Copies already shown, with their name: those not proposed start refused.
@@ -115,7 +115,7 @@ export default function ModelAssemblySources({ assembly, name, built, onClose }:
       const res = await client.post<{ written: string[] }>(`${API}/add`, {
         ...choice, token: plan.token, replace: plan.xml_state === 'different',
       })
-      setWritten({ files: res.data.written, repository: plan.repository })
+      setWritten({ files: res.data.written, repository: plan.repository, host: plan.repository_host })
     } catch (err) {
       setError({ of: wanted, message: errorDetail(err, 'The sources could not be written') })
       // Changed meanwhile: show the changes there are now.
@@ -161,7 +161,11 @@ export default function ModelAssemblySources({ assembly, name, built, onClose }:
       children: <pre style={{ fontSize: 12, margin: 0, overflow: 'auto', maxHeight: 260 }}>{f.diff || f.content}</pre>,
     }))} />
   )
-  const commands = written?.repository ? gitCommands(written.repository, written.files, name, issue.trim(), fork?.trim() ?? null) : null
+  const commands = written?.repository
+    ? gitCommands(written.repository, written.files, name, issue.trim(), fork?.trim() ?? null, written.host ?? written.repository)
+    : null
+  // The files written, as the host sees them when the GUI runs in Docker.
+  const shownFile = (file: string) => (written?.repository && written.host ? onHost(file, written.repository, written.host) : file)
   return (
     <Modal title={`Add ${name} to the Dynawo sources`} open width={860} onCancel={onClose} footer={written ? (
       <Button type="primary" onClick={onClose}>Close</Button>
@@ -173,7 +177,7 @@ export default function ModelAssemblySources({ assembly, name, built, onClose }:
       <Space orientation="vertical" style={{ width: '100%' }} size={12}>
         {written && (
           <Alert type="success" showIcon description={<>
-            Written: <ul style={{ margin: '4px 0' }}>{written.files.map(f => <li key={f}><Text code>{f}</Text></li>)}</ul>
+            Written: <ul style={{ margin: '4px 0' }}>{written.files.map(f => <li key={f}><Text code>{shownFile(f)}</Text></li>)}</ul>
             Nothing is committed: check the changes with git.
           </>} />
         )}

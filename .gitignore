@@ -22,6 +22,8 @@ docs/*.pdf
 
 # Docker — local overrides, may contain proxy credentials
 .env
+# Docker — work folder shared with the app
+work/
 
 # OS
 .DS_Store

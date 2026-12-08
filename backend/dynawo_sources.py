@@ -331,6 +331,19 @@ def renamed_assembly(assembly: Assembly, renames: dict[str, str]) -> Assembly:
     return Assembly(assembly.name, units, assembly.connects, assembly.init_connects)
 
 
+def host_path(path: str) -> str:
+    """A path as the host sees it, for a path of the work folder shared with Docker (GUI_WORK_DIR, mounted from
+    HOST_WORK_DIR); any other path unchanged."""
+    inside, outside = os.environ.get("GUI_WORK_DIR"), os.environ.get("HOST_WORK_DIR")
+    if not inside or not outside or os.path.commonpath([path, inside]) != inside:
+        return path
+    relative = os.path.relpath(path, inside)
+    if relative == ".":
+        return outside
+    separator = "\\" if "\\" in outside or re.match(r"[A-Za-z]:", outside) else "/"
+    return outside.rstrip("\\/") + separator + relative.replace(os.sep, separator)
+
+
 def repository_of(modelica: str) -> str | None:
     """Top of the git clone the sources are in."""
     folder = modelica
@@ -364,12 +377,13 @@ class SourcesPlan:
             made = self.fixes.get(issue.fix.id) if issue.fix else None
             return {"id": made[0].id, "path": made[0].path, "lines": made[1].context(),
                     "needs": made[0].needs} if made else None
+        repository = repository_of(self.modelica)
         return {"modelica": self.modelica, "version": sources_version(self.modelica), "xml_path": self.xml_path,
                 "xml": self.xml.decode("utf-8"), "xml_state": self.xml_state, "cmake_path": self.cmake_path,
                 "cmake": self.cmake.context(), "token": self.token,
                 "issues": [{"message": i.message, "fix": fix(i)} for i in self.issues],
                 "copies": [c.to_dict() for c in self.copies], "packages": self.packages,
-                "repository": repository_of(self.modelica)}
+                "repository": repository, "repository_host": host_path(repository) if repository else None}
 
 
 def _is(content: bytes, assembly: Assembly) -> bool:
