@@ -22,7 +22,7 @@ from api.concurrency import pypowsybl_slot
 from api.dependencies import get_session
 from api.session_store import UserSession
 from backend import loadflow_runner
-from backend.jobs_parser import write_crv_reference_to_jobs
+from backend.jobs_parser import job_reference, write_crv_reference_to_jobs
 from backend.powsybl_config import bootstrap_new_worker
 from backend.user_config import (
     clear_loadflow_parameters, get_loadflow_parameters, save_loadflow_parameters,
@@ -184,7 +184,7 @@ def _reapply_crv_reference(session: UserSession, debug_files: list[str]) -> None
         if session.uploaded_files_info.get(name, {}).get("ftype") != "jobs":
             continue
         try:
-            write_crv_reference_to_jobs(session.session_manager.get_path(name), crv_files[0])
+            write_crv_reference_to_jobs(session.session_manager.get_path(name), job_reference(name, crv_files[0]))
             session.session_manager.register_existing_file(name)
         except Exception:
             pass  # best-effort — the run itself already succeeded

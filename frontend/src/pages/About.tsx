@@ -13,6 +13,8 @@ import {
   ApartmentOutlined,
   CloudUploadOutlined,
   ClusterOutlined,
+  ControlOutlined,
+  DeploymentUnitOutlined,
   EditOutlined,
   LineChartOutlined,
   PlayCircleOutlined,
@@ -49,10 +51,22 @@ const STEPS = [
     description: 'Compute a starting point with OpenLoadFlow or DynaFlow, and run an N-1 security analysis.',
   },
   {
+    title: 'Model Assembly',
+    icon: <DeploymentUnitOutlined />,
+    description: 'Combine several Modelica models (from the Dynawo library or your own) into a new model, '
+      + 'connect them, compile it with the selected Dynawo, and add it to the Dynawo sources if wanted.',
+  },
+  {
     title: 'Dynamic Association',
     icon: <ClusterOutlined />,
     description: 'Put dynamic models and automation systems on the network elements with rules, and generate '
       + 'the Dynawo job with PowSyBl; rebuild rules from a .dyd, save them, export a Python script.',
+  },
+  {
+    title: 'Simulation Settings',
+    icon: <ControlOutlined />,
+    description: 'Edit the job (.jobs): time window, solver, models, outputs and logs, with a form checked '
+      + 'against the selected Dynawo version; create new jobs and jobs files.',
   },
   {
     title: 'Edit Parameters',
@@ -68,7 +82,7 @@ const STEPS = [
   {
     title: 'Edit Curves',
     icon: <LineChartOutlined />,
-    description: 'Choose the model variables Dynawo exports to curves.csv.',
+    description: 'Choose the model variables Dynawo exports to the curves file (CSV, HDF5 or XML).',
   },
   {
     title: 'Events',

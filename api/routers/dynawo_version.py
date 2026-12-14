@@ -59,6 +59,11 @@ def _find_dynawo_exe(extract_dir: str) -> str | None:
     return None
 
 
+def _executable_status(session: UserSession) -> dict:
+    """Selected executable, and why its jobs.xsd could not be loaded (None if it was)."""
+    return {"exe": session.dynawo_executable or "", "jobs_xsd_error": session.jobs_schema_error}
+
+
 def _load_versions() -> dict:
     try:
         with open(_VERSIONS_PATH) as fh:
@@ -138,7 +143,7 @@ def use_version(os_key: str, version: str, session: UserSession = Depends(get_se
         raise HTTPException(status_code=404, detail="dynawo.sh not found in extracted folder")
     session.dynawo_executable = exe
     update_user_config(lambda cfg: cfg.__setitem__("dynawo_executable", exe))
-    return {"exe": exe}
+    return _executable_status(session)
 
 
 @router.delete("/remove/{os_key}/{version}")
@@ -146,10 +151,10 @@ def remove_version(os_key: str, version: str, session: UserSession = Depends(get
     d = _version_dir(os_key, version)
     if not os.path.isdir(d):
         raise HTTPException(status_code=404, detail="Version not found on disk")
-    # Versions baked into the Docker image are published here as symlinks by
-    # docker-entrypoint.sh. rmtree refuses to act on a symlink, and deleting
-    # the link would be pointless anyway since the next start recreates it.
-    if os.path.islink(d):
+    # Versions baked into the Docker image are published here by
+    # docker-entrypoint.sh: as a symlink, or as a marked folder of links that
+    # also holds the models compiled there. The next start recreates them.
+    if os.path.islink(d) or os.path.exists(os.path.join(d, ".from-image")):
         raise HTTPException(
             status_code=400,
             detail="This version ships with the application and cannot be removed",
@@ -165,7 +170,7 @@ def get_executable(session: UserSession = Depends(get_session)):
     exe = session.dynawo_executable or load_user_config().get("dynawo_executable", "")
     if exe and not session.dynawo_executable:
         session.dynawo_executable = exe
-    return {"exe": exe}
+    return _executable_status(session)
 
 
 class ExeRequest(BaseModel):
@@ -182,7 +187,7 @@ def set_executable(req: ExeRequest, session: UserSession = Depends(get_session))
         add_local_executable(exe)
     else:
         clear_default_executable()
-    return {"exe": exe}
+    return _executable_status(session)
 
 
 @router.get("/local")

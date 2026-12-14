@@ -20,7 +20,13 @@ from api.session_store import UserSession
 from backend.crv_parser import parse_crv
 from backend.crv_writer import build_crv_bytes, write_crv
 from backend.desc_parser import get_lib_symbols
-from backend.jobs_parser import read_all_file_refs, read_crv_input_file, write_crv_reference_to_jobs
+from backend.jobs_parser import (
+    job_reference,
+    job_relative,
+    read_all_file_refs,
+    read_crv_input_file,
+    write_crv_reference_to_jobs,
+)
 from backend.models import CrvChangeLogEntry, CurveChange
 
 router = APIRouter(tags=["curves"])
@@ -32,16 +38,17 @@ def _get_jobs_files(session: UserSession) -> list[str]:
     return [n for n, m in session.uploaded_files_info.items() if m.get("ftype") == "jobs"]
 
 
-def _session_name(session: UserSession, ref: str | None) -> str | None:
-    """Map a reference read out of a jobs/dyd file to a session file name.
+def _session_name(session: UserSession, ref: str | None, jobs_file: str) -> str | None:
+    """Map a reference read out of a jobs file to a session file name.
 
-    Autoload rewrites references to bare filenames in the session directory, but
-    a jobs file uploaded as-is can still carry a path — match on the basename in
-    that case."""
+    It is relative to the folder of the jobs file. Autoload rewrites references
+    to bare filenames in the session directory, but a jobs file uploaded as-is
+    can still carry another path — match on the basename in that case."""
     if not ref:
         return None
-    if session.session_manager.has_file(ref):
-        return ref
+    for name in (job_relative(jobs_file, ref), ref):
+        if session.session_manager.has_file(name):
+            return name
     base = os.path.basename(ref)
     return base if session.session_manager.has_file(base) else None
 
@@ -59,7 +66,7 @@ def _job_dyd_names(session: UserSession, jobs_file: str) -> list[str] | None:
     path = session.session_manager.get_path(jobs_file)
     if not os.path.isfile(path):
         return None
-    names = [n for n in (_session_name(session, d) for d in read_all_file_refs(path)["dyd"]) if n]
+    names = [n for n in (_session_name(session, d, jobs_file) for d in read_all_file_refs(path)["dyd"]) if n]
     return names or None
 
 
@@ -88,7 +95,7 @@ def _resolve_crv(session: UserSession, jobs_file: str | None) -> str | None:
         return _first_crv_file(session)
     if not session.session_manager.has_file(jobs_file):
         raise HTTPException(status_code=404, detail=f"{jobs_file} not found in session")
-    return _session_name(session, _crv_ref_of(session, jobs_file))
+    return _session_name(session, _crv_ref_of(session, jobs_file), jobs_file)
 
 
 def _require_crv(session: UserSession, jobs_file: str | None) -> str:
@@ -106,7 +113,7 @@ def _suggested_crv_filename(session: UserSession, jobs_file: str | None = None) 
         # creating the file makes the existing reference resolve.
         ref = _crv_ref_of(session, jobs_file)
         if ref:
-            return os.path.basename(ref)
+            return os.path.join(os.path.dirname(jobs_file), os.path.basename(ref))
         return f"{os.path.splitext(jobs_file)[0]}.crv"
     for ftype in ("dyd", "jobs"):
         names = [n for n, m in session.uploaded_files_info.items() if m.get("ftype") == ftype]
@@ -147,7 +154,7 @@ def list_targets(session: UserSession = Depends(get_session)):
     entries = []
     for jobs_file in _get_jobs_files(session):
         ref = _crv_ref_of(session, jobs_file)
-        crv = _session_name(session, ref)
+        crv = _session_name(session, ref, jobs_file)
         entries.append({
             "jobs_file":   jobs_file,
             "crv_file":    crv,
@@ -198,7 +205,7 @@ def init_crv(req: InitRequest, session: UserSession = Depends(get_session)):
         jobs_path = session.session_manager.get_path(jobs_name)
         if os.path.isfile(jobs_path):
             try:
-                write_crv_reference_to_jobs(jobs_path, name)
+                write_crv_reference_to_jobs(jobs_path, job_reference(jobs_name, name))
                 # Refresh the stored raw bytes so the patched jobs is visible downstream
                 session.session_manager.register_existing_file(jobs_name)
                 patched_jobs.append(jobs_name)
@@ -362,7 +369,7 @@ def _replay_on_other_jobs(
     for jobs_file in _get_jobs_files(session):
         if jobs_file == edited_jobs_file:
             continue
-        crv_name = _session_name(session, _crv_ref_of(session, jobs_file))
+        crv_name = _session_name(session, _crv_ref_of(session, jobs_file), jobs_file)
         if not crv_name:
             results.append({
                 "jobs_file": jobs_file, "crv_file": None,

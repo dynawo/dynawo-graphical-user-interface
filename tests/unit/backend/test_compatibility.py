@@ -155,3 +155,12 @@ def test_upgraded_file_points_to_the_files_not_upgraded_one_folder_up(case):
     assert 'iidmFile="../case.iidm"' in content                               # not upgraded
     assert 'dydFile="../missing.dyd"' in content
     assert 'dydFile="case.dyd"' in content and 'parFile="case.par"' in content
+
+
+def test_library_added_to_the_ddb_is_seen_at_once(tmp_path):
+    exe = make_fake_dynawo(tmp_path / "dynawo")
+    ddb = tmp_path / "dynawo" / "ddb"
+    assert compatibility._desc(exe, "Added") is None
+    (ddb / "Added.desc.xml").write_text('<model xmlns="http://www.rte-france.com/dynawo"><variable name="v"/></model>')
+    os.utime(ddb, ns=(1, 1))
+    assert compatibility._desc(exe, "Added") == ({"v"}, set())

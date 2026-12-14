@@ -8,6 +8,8 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 
+import pytest
+
 from backend import association_custom
 from backend.association_custom import (
     _model_variables,
@@ -15,6 +17,7 @@ from backend.association_custom import (
     candidates,
     ddb_libraries,
     declares,
+    internal_categories,
     load_shared,
     next_patch,
     numeric_version,
@@ -109,3 +112,17 @@ def test_shared_models_are_saved_and_read_back(tmp_path, monkeypatch):
     save_shared([{"lib": "MyLoad", "category": "Load"}])
 
     assert load_shared() == [{"lib": "MyLoad", "category": "Load"}]
+
+
+@pytest.mark.parametrize("line", [
+    "Model __PROBE__SynchronousGenerator not found for SYNCHRONOUS_GENERATOR",
+    "Le modèle __PROBE__SynchronousGenerator est introuvable pour la catégorie SYNCHRONOUS_GENERATOR",
+    "   Modell __PROBE__SynchronousGenerator für SYNCHRONOUS_GENERATOR nicht gefunden.",
+])
+def test_internal_category_is_read_in_any_language(line):
+    report = f"+ PyPowsybl Dynamic Models Supplier\n   {line}\n+ Dynawo models processing\n   Model ABC added"
+    assert internal_categories(report) == {"SynchronousGenerator": "SYNCHRONOUS_GENERATOR"}
+
+
+def test_report_without_probe_gives_no_category():
+    assert internal_categories("Model GeneratorPV not found for BASE_GENERATOR\nModel __PROBE__Load added") == {}

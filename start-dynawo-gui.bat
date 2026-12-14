@@ -93,6 +93,23 @@ if "%PORT%"=="" (
 if "%PORT%"=="" set "PORT=8080"
 set "URL=http://localhost:%PORT%"
 
+rem --- work folder ------------------------------------------------------------
+rem Shared with the application: your own Modelica models, your Dynawo clone.
+rem Same order as the port; the application shows it in the git commands it
+rem gives, so it is made absolute.
+
+if "%WORK_DIR%"=="" (
+    if exist ".env" (
+        for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
+            if /i "%%A"=="WORK_DIR" set "WORK_DIR=%%B"
+        )
+    )
+)
+if "%WORK_DIR%"=="" set "WORK_DIR=%~dp0work"
+for %%W in ("%WORK_DIR%") do set "WORK_DIR=%%~fW"
+if not exist "%WORK_DIR%" mkdir "%WORK_DIR%"
+echo  [OK] Work folder (your models, your Dynawo clone): %WORK_DIR%
+
 rem --- build and start --------------------------------------------------------
 
 echo.

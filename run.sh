@@ -13,6 +13,8 @@
 # Launches the FastAPI backend (uvicorn, port 8000) and the React/Vite dev
 # server (port 5173) together, and shuts both down cleanly on Ctrl+C. The Vite
 # dev server proxies /api/* to the backend, so open the app at :5173.
+# A port already taken by another program is skipped for the next free one;
+# BACKEND_PORT and FRONTEND_PORT set where the search starts.
 #
 # Run ./install.sh first. Environment variables from the README (SESSION_TTL,
 # MAX_CONCURRENT_SIMS, DYNAWO_DEFAULT_EXE, ...) are passed through to the
@@ -36,8 +38,8 @@ cd "$ROOT"
 
 VENV_DIR="$ROOT/.venv"
 FRONTEND_DIR="$ROOT/frontend"
-BACKEND_PORT=8000
-FRONTEND_PORT=5173
+BACKEND_PORT="${BACKEND_PORT:-8000}"
+FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 
 info()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn()  { printf '\033[1;33m ⚠\033[0m %s\n' "$*" >&2; }
@@ -99,6 +101,36 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
     fail "Frontend not installed (no frontend/node_modules). Run ./install.sh first."
 fi
 
+# --- ports -------------------------------------------------------------------
+
+# Whether something already listens on a local port (bash's /dev/tcp, no extra tool).
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# The first free port from $1, among the next 20.
+free_port() {
+    local port
+    for ((port = $1; port < $1 + 20; port++)); do
+        if ! port_busy "$port"; then
+            echo "$port"
+            return 0
+        fi
+    done
+    return 1
+}
+
+WANTED_BACKEND_PORT="$BACKEND_PORT"
+WANTED_FRONTEND_PORT="$FRONTEND_PORT"
+BACKEND_PORT="$(free_port "$BACKEND_PORT")" \
+    || fail "Ports ${WANTED_BACKEND_PORT}-$((WANTED_BACKEND_PORT + 19)) are all taken: free one, or set BACKEND_PORT."
+FRONTEND_PORT="$(free_port "$FRONTEND_PORT")" \
+    || fail "Ports ${WANTED_FRONTEND_PORT}-$((WANTED_FRONTEND_PORT + 19)) are all taken: free one, or set FRONTEND_PORT."
+[ "$BACKEND_PORT" = "$WANTED_BACKEND_PORT" ] \
+    || warn "Port ${WANTED_BACKEND_PORT} is taken by another program: the backend uses ${BACKEND_PORT}."
+[ "$FRONTEND_PORT" = "$WANTED_FRONTEND_PORT" ] \
+    || warn "Port ${WANTED_FRONTEND_PORT} is taken by another program: the frontend uses ${FRONTEND_PORT}."
+# Read by frontend/vite.config.ts to proxy /api to the backend.
+export BACKEND_PORT
+
 # --- process management ------------------------------------------------------
 
 PIDS=()
@@ -114,7 +146,9 @@ cleanup() {
     done
     wait 2>/dev/null || true
 }
-trap cleanup INT TERM EXIT
+# Stopped by Ctrl+C: clean up, then stop here rather than go on waiting.
+trap 'cleanup; exit 130' INT TERM
+trap cleanup EXIT
 
 # --- launch ------------------------------------------------------------------
 
@@ -126,27 +160,43 @@ if command -v setsid >/dev/null 2>&1; then
 else
     "$VENV_DIR/bin/uvicorn" api.main:app --reload --port "$BACKEND_PORT" &
 fi
-PIDS+=($!)
+BACKEND_PID=$!
+PIDS+=("$BACKEND_PID")
 
 info "Starting frontend → http://localhost:${FRONTEND_PORT}  (open this one)"
 if command -v setsid >/dev/null 2>&1; then
-    ( cd "$FRONTEND_DIR" && exec setsid npm run dev ) &
+    ( cd "$FRONTEND_DIR" && exec setsid npm run dev -- --port "$FRONTEND_PORT" --strictPort ) &
 else
-    ( cd "$FRONTEND_DIR" && exec npm run dev ) &
+    ( cd "$FRONTEND_DIR" && exec npm run dev -- --port "$FRONTEND_PORT" --strictPort ) &
 fi
 PIDS+=($!)
 
 # --- announce when ready -----------------------------------------------------
-# Wait until the frontend actually accepts connections, then print a clear
+# Wait until the GUI's backend answers its health check (another program on the
+# port would not) and the frontend accepts connections, then print a clear
 # "open this" banner. Without this the URL scrolls off screen behind uvicorn
-# and Vite startup logs. Uses bash's /dev/tcp so no extra tools are needed;
-# gives up after ~60s in case startup fails.
+# and Vite startup logs. Gives up after ~60s in case startup fails.
+backend_ready() {
+    "$VENV_DIR/bin/python" - "$BACKEND_PORT" 2>/dev/null <<'PY'
+import json, sys, urllib.request
+# Straight to the local server, whatever proxy the environment sets.
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    with opener.open(f"http://127.0.0.1:{sys.argv[1]}/api/health", timeout=2) as answer:
+        sys.exit(0 if json.load(answer).get("status") == "ok" else 1)
+except Exception:
+    sys.exit(1)
+PY
+}
+
 echo
-info "Servers starting — waiting for the frontend to come up..."
+info "Servers starting — waiting for them to come up..."
 READY=0
 for ((i = 0; i < 60; i++)); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/${FRONTEND_PORT}") 2>/dev/null; then
-        exec 3>&- 2>/dev/null || true
+    if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+        fail "The backend stopped while starting — see its messages above."
+    fi
+    if backend_ready && port_busy "$FRONTEND_PORT"; then
         READY=1
         break
     fi
@@ -162,8 +212,8 @@ if [ "$READY" -eq 1 ]; then
     printf '     Press Ctrl+C here to stop both servers\n'
     printf '\033[1;32m════════════════════════════════════════════════════════\033[0m\n'
 else
-    warn "Frontend did not respond on port ${FRONTEND_PORT} within 60s — check the logs above."
-    warn "If it is still starting, open http://localhost:${FRONTEND_PORT} in your browser manually."
+    warn "The servers did not answer within 60s (backend on port ${BACKEND_PORT}, frontend on ${FRONTEND_PORT}) — check the logs above."
+    warn "If they are still starting, open http://localhost:${FRONTEND_PORT} in your browser manually."
 fi
 echo
 

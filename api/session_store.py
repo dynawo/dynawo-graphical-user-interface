@@ -14,6 +14,9 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
+from backend.jobs_schema import JobsSchema, schema_for_executable
+from backend.model_compiler import Compilation
+from backend.modelica_inspector import ModelicaInspector
 from backend.models import ChangeLogEntry, CrvChangeLogEntry, RunRecord, StagedEvent
 from backend.session_manager import SessionDir, SessionManager
 from backend.user_config import get_default_executable
@@ -30,8 +33,12 @@ class UserSession:
     network: object | None = None
     network_name: str | None = None
 
-    # Dynawo executable
+    # Dynawo executable; setting it reloads jobs_schema.
     dynawo_executable: str | None = None
+
+    # Schema of the selected Dynawo's jobs.xsd, or why it could not be loaded.
+    jobs_schema: JobsSchema | None = None
+    jobs_schema_error: str | None = None
 
     # Uploaded files metadata (mirrors st.session_state["uploaded_files_info"])
     uploaded_files_info: dict = field(default_factory=dict)
@@ -100,7 +107,38 @@ class UserSession:
     solver_change_log: list[ChangeLogEntry] = field(default_factory=list)
     crv_change_log: list[CrvChangeLogEntry] = field(default_factory=list)
 
+    # Model Assembly page: reader of the Modelica models, None until used.
+    modelica_inspector: ModelicaInspector | None = None
+    # The assembly being made, as the page sent it.
+    assembly_draft: dict | None = None
+    # Its last compilation.
+    compilation: Compilation | None = None
+
     last_active: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        self._load_jobs_schema()
+
+    def __setattr__(self, name: str, value) -> None:
+        super().__setattr__(name, value)
+        # Skipped during __init__: __post_init__ does the first load.
+        if name == "dynawo_executable" and "jobs_schema_error" in self.__dict__:
+            self._load_jobs_schema()
+            self.close_modelica()
+
+    def close_modelica(self) -> None:
+        inspector, self.modelica_inspector = self.modelica_inspector, None
+        if inspector is not None:
+            inspector.close()
+
+    def cleanup(self) -> None:
+        self.close_modelica()
+        if self.compilation is not None:
+            self.compilation.cancel()
+        self.session_dir.cleanup()
+
+    def _load_jobs_schema(self) -> None:
+        self.jobs_schema, self.jobs_schema_error = schema_for_executable(self.dynawo_executable)
 
 
 class SessionStore:
@@ -135,7 +173,7 @@ class SessionStore:
         with self._lock:
             session = self._sessions.pop(session_id, None)
         if session:
-            session.session_dir.cleanup()
+            session.cleanup()
 
     def evict_expired(self) -> int:
         now = time.time()
@@ -144,8 +182,25 @@ class SessionStore:
             for s in expired:
                 del self._sessions[s.session_id]
         for s in expired:
-            s.session_dir.cleanup()
+            s.cleanup()
         return len(expired)
+
+    def stop_idle_modelica(self, seconds: float) -> None:
+        """Stop the OpenModelica processes unused for that long; a negative number stops all."""
+        with self._lock:
+            inspectors = [s.modelica_inspector for s in self._sessions.values()]
+        for inspector in inspectors:
+            if inspector is not None and inspector.idle(seconds):
+                inspector.close()
+
+    def cancel_compilations(self) -> None:
+        """Stop every compilation, and wait for it to clean up."""
+        with self._lock:
+            compilations = [s.compilation for s in self._sessions.values() if s.compilation is not None]
+        for compilation in compilations:
+            compilation.cancel()
+        for compilation in compilations:
+            compilation.join(10)
 
     @property
     def active_count(self) -> int:

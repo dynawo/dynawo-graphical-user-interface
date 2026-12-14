@@ -10,9 +10,10 @@
 
 import { useEffect, useState } from 'react'
 import { BrowserRouter, useLocation, useNavigate, Route, Routes } from 'react-router-dom'
-import { ConfigProvider, Layout, Menu, Button, Popconfirm, theme, Tooltip, Typography } from 'antd'
-import { ApartmentOutlined, ClearOutlined, ClusterOutlined, CloudUploadOutlined, DownloadOutlined, EditOutlined, InfoCircleOutlined, LineChartOutlined, MoonOutlined, PlayCircleOutlined, SettingOutlined, SunOutlined, ThunderboltOutlined, ToolOutlined, WarningOutlined } from '@ant-design/icons'
+import { ConfigProvider, Layout, Menu, Button, Modal, Popconfirm, theme, Tooltip, Typography } from 'antd'
+import { ApartmentOutlined, ClearOutlined, ControlOutlined, ClusterOutlined, CloudUploadOutlined, DeploymentUnitOutlined, DownloadOutlined, EditOutlined, InfoCircleOutlined, LineChartOutlined, MoonOutlined, PlayCircleOutlined, SettingOutlined, SunOutlined, ThunderboltOutlined, ToolOutlined, WarningOutlined } from '@ant-design/icons'
 import client from './api/client'
+import { setUnsavedChanges, unsavedChanges } from './unsavedChanges'
 
 // Module-level promise — created once regardless of StrictMode double-mount.
 // Ensures exactly one session-init request is made on app startup.
@@ -30,8 +31,10 @@ import Events from './pages/Events'
 import EditParameters from './pages/EditParameters'
 import EditSolverParameters from './pages/EditSolverParameters'
 import LoadFlow from './pages/LoadFlow'
+import ModelAssembly from './pages/ModelAssembly'
 import NetworkView from './pages/NetworkView'
 import RunSimulation from './pages/RunSimulation'
+import SimulationSettings from './pages/SimulationSettings'
 
 const { Sider, Content, Header } = Layout
 
@@ -57,7 +60,9 @@ const NAV_ITEMS = [
   { key: '/dynawo-version',         label: 'Dynawo Version',        icon: <SettingOutlined /> },
   { key: '/network-view',           label: 'Network View',          icon: <ApartmentOutlined /> },
   { key: '/load-flow',              label: 'Load Flow / DynaFlow',  icon: <ThunderboltOutlined /> },
+  { key: '/model-assembly',         label: 'Model Assembly',        icon: <DeploymentUnitOutlined /> },
   { key: '/dynamic-association',    label: 'Dynamic Association',   icon: <ClusterOutlined /> },
+  { key: '/simulation-settings',    label: 'Simulation Settings',   icon: <ControlOutlined /> },
   { key: '/edit-parameters',        label: 'Edit Parameters',       icon: <EditOutlined /> },
   { key: '/edit-solver-parameters', label: 'Edit Solver Params',    icon: <ToolOutlined /> },
   { key: '/edit-curves',            label: 'Edit Curves',           icon: <LineChartOutlined /> },
@@ -70,6 +75,7 @@ function AppLayout({ isDark, toggleTheme }: { isDark: boolean; toggleTheme: () =
   const location = useLocation()
   const navigate = useNavigate()
   const { token } = theme.useToken()
+  const [modal, modalContext] = Modal.useModal()
 
   const headerBg   = isDark ? '#141414' : '#ffffff'
   const headerBorder = isDark ? '#303030' : '#f0f0f0'
@@ -77,6 +83,7 @@ function AppLayout({ isDark, toggleTheme }: { isDark: boolean; toggleTheme: () =
 
   return (
     <Layout style={{ height: '100vh', overflow: 'hidden' }}>
+      {modalContext}
       <Sider theme="dark" width={220} style={{ borderRight: '1px solid #1f1f1f', overflow: 'hidden' }}>
         <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
           <div style={{ padding: '16px 24px', borderBottom: '1px solid #303030', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -91,7 +98,18 @@ function AppLayout({ isDark, toggleTheme }: { isDark: boolean; toggleTheme: () =
               mode="inline"
               selectedKeys={[location.pathname]}
               items={NAV_ITEMS}
-              onClick={({ key }) => navigate(key)}
+              onClick={({ key }) => {
+                const unsaved = unsavedChanges()
+                if (!unsaved || key === location.pathname) return navigate(key)
+                modal.confirm({
+                  title: 'Leave without saving?',
+                  content: `${unsaved}. They will be lost.`,
+                  okText: 'Leave',
+                  okButtonProps: { danger: true },
+                  cancelText: 'Stay',
+                  onOk: () => { setUnsavedChanges(null); navigate(key) },
+                })
+              }}
               style={{ marginTop: 8, borderRight: 0 }}
             />
           </div>
@@ -156,7 +174,9 @@ function AppLayout({ isDark, toggleTheme }: { isDark: boolean; toggleTheme: () =
             <Route path="/dynawo-version" element={<DynawoVersion />} />
             <Route path="/network-view" element={<NetworkView />} />
             <Route path="/load-flow" element={<LoadFlow />} />
+            <Route path="/model-assembly" element={<ModelAssembly />} />
             <Route path="/dynamic-association" element={<DynamicAssociation />} />
+            <Route path="/simulation-settings" element={<SimulationSettings />} />
             <Route path="/edit-parameters" element={<EditParameters />} />
             <Route path="/edit-solver-parameters" element={<EditSolverParameters />} />
             <Route path="/edit-curves" element={<EditCurves />} />
