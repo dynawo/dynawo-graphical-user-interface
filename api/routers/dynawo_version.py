@@ -122,6 +122,9 @@ def get_downloaded():
                     "version": version,
                     "exe": exe,
                     "builtin": _builtin(os_key, version),
+                    # Compiles models into its ddb, which an update replaces.
+                    "openmodelica": bool(exe) and os.path.isdir(
+                        os.path.join(os.path.dirname(exe), "OpenModelica")),
                 })
     return result
 
