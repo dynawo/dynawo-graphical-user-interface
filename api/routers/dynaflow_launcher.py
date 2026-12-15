@@ -11,16 +11,19 @@
 import asyncio
 import json
 import os
-import shutil
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from api.concurrency import runs_active
 from api.dependencies import get_session
 from api.routers.loadflow import restart_pypowsybl_pool
 from api.session_store import UserSession
 from backend.download_manager import DownloadManager
+from backend.version_install import (
+    UpdateRefused, discard, is_builtin, is_inside, is_updating, start_update,
+)
 from backend.powsybl_config import (
     clear_dynaflow_home, get_dynaflow_home, set_dynaflow_home,
     get_starting_point_mode, set_starting_point_mode,
@@ -62,6 +65,27 @@ def _find_dynaflow_home(extract_dir: str) -> str | None:
     return None
 
 
+def _builtin(os_key: str, version: str) -> bool:
+    try:
+        return is_builtin("dynaflow", os_key, version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _repoint_home(version_dir: str) -> None:
+    """After an update: if this release is the active one, point at it again
+    and restart the workers, which loaded the old one."""
+    active_home = get_dynaflow_home()
+    if not active_home or not is_inside(active_home, version_dir):
+        return
+    home = _find_dynaflow_home(version_dir)
+    if home:
+        set_dynaflow_home(home)
+    else:
+        clear_dynaflow_home()
+    restart_pypowsybl_pool()
+
+
 def _load_versions() -> dict:
     try:
         with open(_VERSIONS_PATH) as fh:
@@ -96,6 +120,7 @@ def get_downloaded():
                     "version": version,
                     "home_dir": home,
                     "in_use": in_use,
+                    "builtin": _builtin(os_key, version),
                 })
     return result
 
@@ -119,6 +144,28 @@ def start_download(req: DownloadRequest, session: UserSession = Depends(get_sess
     dest_dir = _version_dir(req.os_key, req.version)
     dm = DownloadManager()
     dm.start(url, dest_dir)
+    session.active_dynaflow_download = dm
+    session.active_dynaflow_download_target = (req.os_key, req.version)
+    return {"ok": True}
+
+
+@router.post("/update")
+def update_version(req: DownloadRequest, session: UserSession = Depends(get_session)):
+    """Download the version again and put it in place of the current one."""
+    existing: DownloadManager | None = session.active_dynaflow_download
+    if existing is not None and existing.is_running():
+        raise HTTPException(status_code=409, detail="A download is already in progress for this session")
+    url = _load_versions().get(req.os_key, {}).get(req.version, {}).get("url", "")
+    if not url:
+        raise HTTPException(status_code=404, detail="Version not found")
+    if not _is_downloaded(req.os_key, req.version):
+        raise HTTPException(status_code=404, detail="Version not downloaded")
+    d = _version_dir(req.os_key, req.version)
+    dm = DownloadManager()
+    try:
+        start_update(dm, url, d, runs_active, lambda: _repoint_home(d))
+    except UpdateRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     session.active_dynaflow_download = dm
     session.active_dynaflow_download_target = (req.os_key, req.version)
     return {"ok": True}
@@ -182,17 +229,17 @@ def remove_version(os_key: str, version: str):
     d = _version_dir(os_key, version)
     if not os.path.isdir(d):
         raise HTTPException(status_code=404, detail="Version not found on disk")
-    # Versions baked into the Docker image are published here by
-    # docker-entrypoint.sh: as a symlink, or as a marked folder of links that
-    # also holds the models compiled there. The next start recreates them.
-    if os.path.islink(d) or os.path.exists(os.path.join(d, ".from-image")):
+    # The image would bring it back at the next start, and removing it frees no disk.
+    if _builtin(os_key, version):
         raise HTTPException(
             status_code=400,
             detail="This version ships with the application and cannot be removed",
         )
+    if is_updating(d):
+        raise HTTPException(status_code=409, detail="This version is being updated")
     active_home = get_dynaflow_home()
-    shutil.rmtree(d)
-    if active_home and os.path.normpath(active_home).startswith(os.path.normpath(d)):
+    discard(d)
+    if active_home and is_inside(active_home, d):
         clear_dynaflow_home()
     return {"ok": True}
 
