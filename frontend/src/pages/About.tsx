@@ -114,7 +114,8 @@ export default function About() {
       <Steps orientation="vertical" items={STEPS.map(step => ({ ...step, status: 'process' as const }))} />
       <Divider />
       <Paragraph type="secondary">
-        Each browser tab has its own session, which expires after one hour of inactivity.{' '}
+        Each browser tab has its own session; it stays alive while the tab is open, and is deleted one hour after
+        the tab is closed.{' '}
         <Text strong>Download Files</Text>, in the sidebar, gives all the files of the session and the run outputs as
         a ZIP; <Text strong>Clear Cache</Text> deletes the session and starts a new one.
       </Paragraph>
