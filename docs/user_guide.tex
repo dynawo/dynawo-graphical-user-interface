@@ -124,8 +124,8 @@ pages in workflow order:
 \end{enumerate}
 
 Each browser tab gets its own isolated workspace (session). Sessions are
-created automatically on first connection and expire after one hour of
-inactivity.
+created automatically on first connection, stay alive while the tab is open,
+and are deleted one hour after the tab is closed.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Installation and Setup}
@@ -395,9 +395,15 @@ the cache if you need to keep them.
 
 \subsection{Session expiry}
 
-Sessions that have had no activity for more than one hour are evicted
-automatically by the server. The \code{SESSION\_TTL} environment variable
-controls this timeout (default: 3600\,s).
+While its tab is open, a session stays alive even when you are away: the tab
+tells the server every 5 minutes that it is still there. Once the tab is
+closed, the session is evicted automatically after one hour. The
+\code{SESSION\_TTL} environment variable controls this timeout (default:
+3600\,s).
+
+If the computer goes to sleep, the tab stops sending these signals, and a
+session can expire during a long pause. Use \textbf{Download Files} to keep
+your work before leaving it for long.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Page 1 --- Dynawo Version}
@@ -2130,7 +2136,7 @@ an existing Dynawo case, or from a network alone, whose dynamic models
 \textbf{Variable} & \textbf{Default} & \textbf{Description} \\
 \midrule
 \code{SESSION\_TTL}              & \code{3600} & Seconds of inactivity before
-  session eviction \\
+  session eviction; an open tab keeps its session alive \\
 \code{MAX\_CONCURRENT\_SIMS}   & \code{4}    & Maximum simultaneous Dynawo
   processes across all users \\
 \code{PYPOWSYBL\_WORKERS}      & \code{2}    & Number of persistent worker
@@ -2264,8 +2270,9 @@ The same tests run on GitHub on every push. A pull request towards
     (Section~\ref{sec:curves}).
   \item[Parameter changes not reflected in simulation] Confirm you clicked
     \textbf{Apply}. The change log shows committed edits.
-  \item[Session expired] Sessions expire after \code{SESSION\_TTL} seconds of
-    inactivity. Re-upload files and restart the workflow.
+  \item[Session expired] Sessions expire \code{SESSION\_TTL} seconds after
+    their tab is closed, or after the computer has slept that long.
+    Re-upload files and restart the workflow.
   \item[503 --- server at capacity] \code{MAX\_CONCURRENT\_SIMS} reached. Wait
     for a running simulation to finish.
   \item[Load flow fails --- \emph{DynaFlow homeDir not set}] No DynaFlow-launcher
