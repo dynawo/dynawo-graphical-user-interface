@@ -8,6 +8,7 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 
+import logging
 import os
 import socket
 import tempfile
@@ -15,7 +16,10 @@ import threading
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -39,13 +43,21 @@ class DownloadManager:
         self._lock = threading.Lock()
         self._state = DownloadState()
 
-    def start(self, url: str, dest_dir: str) -> None:
+    def start(
+        self,
+        url: str,
+        dest_dir: str,
+        on_success: Callable[[], None] | None = None,
+        on_error: Callable[[], None] | None = None,
+    ) -> None:
+        """on_success runs after extraction, before the state says done; its
+        exception is the download's error. on_error runs after any failure."""
         if self.is_running():
             return
         with self._lock:
             self._state = DownloadState()
         self._thread = threading.Thread(
-            target=self._run, args=(url, dest_dir), daemon=True
+            target=self._run, args=(url, dest_dir, on_success, on_error), daemon=True
         )
         self._thread.start()
 
@@ -65,14 +77,28 @@ class DownloadManager:
             self._state.fraction = fraction
             self._state.text = text
 
-    def _run(self, url: str, dest_dir: str) -> None:
+    def _run(
+        self,
+        url: str,
+        dest_dir: str,
+        on_success: Callable[[], None] | None,
+        on_error: Callable[[], None] | None,
+    ) -> None:
         try:
             self._download(url, dest_dir)
+            if on_success:
+                self._update(1.0, "Installing…")
+                on_success()
             with self._lock:
                 self._state.done = True
                 self._state.fraction = 1.0
                 self._state.text = "Done"
         except Exception as exc:
+            if on_error:
+                try:
+                    on_error()
+                except Exception:
+                    logger.exception("Cleanup after a failed download")
             with self._lock:
                 self._state.done = True
                 self._state.error = f"{type(exc).__name__}: {exc}"
