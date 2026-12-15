@@ -232,8 +232,9 @@ No Dynawo download is needed in this mode. The last two releases of Dynawo and
 of DynaFlow Launcher, and \code{master\_omc} (Dynawo with OpenModelica, to
 compile models), are already inside the image, so the \textbf{Dynawo Version}
 and \textbf{DynaFlow Launcher} pages show them as available immediately and
-the application works without internet access. The older ones can be
-downloaded from these pages.
+the application works without internet access. They are tagged
+\textbf{Built-in}: they can be updated from these pages, not removed. The older
+ones can be downloaded there, then updated or removed like on Linux.
 Simulation results and settings are kept in a Docker volume and survive
 restarts.
 \end{notebox}
@@ -248,6 +249,54 @@ The launcher prints it when it starts. Put there what the application has to
 read or write on your machine, such as your own Modelica models or your clone
 of Dynawo (Section~\ref{sec:modelassemblydocker}). In the folder pickers of the
 application, it is the \code{work} folder (\code{/data/work} in the container).
+
+\paragraph{Behind a proxy.}
+\label{sec:dockerproxy}
+A proxy has to be set in up to three places, each independent of the others:
+
+\begin{enumerate}[leftmargin=2em]
+  \item \textbf{Docker itself}, to download the base images at the first
+    build. On Windows: Docker Desktop, \emph{Settings}, \emph{Resources},
+    \emph{Proxies}. On Linux: a systemd drop-in for the Docker service, then a
+    restart of Docker:
+\begin{lstlisting}[language=bash]
+# /etc/systemd/system/docker.service.d/http-proxy.conf
+[Service]
+Environment="HTTP_PROXY=http://proxy:3128"
+Environment="HTTPS_PROXY=http://proxy:3128"
+\end{lstlisting}
+\begin{lstlisting}[language=bash]
+sudo systemctl daemon-reload && sudo systemctl restart docker
+\end{lstlisting}
+  \item \textbf{The build} (system packages, Python and npm dependencies).
+  \item \textbf{The running application}, to download or update a Dynawo or
+    DynaFlow Launcher version from GitHub.
+\end{enumerate}
+
+The last two take \code{HTTP\_PROXY}, \code{HTTPS\_PROXY} and \code{NO\_PROXY}
+from the shell that runs the launcher, set the same way for each, e.g.:
+
+\begin{lstlisting}
+set HTTPS_PROXY=http://proxy:3128          (cmd)
+$env:HTTPS_PROXY = 'http://proxy:3128'     (PowerShell)
+export HTTPS_PROXY=http://proxy:3128       (bash)
+\end{lstlisting}
+
+or, to set them once for all, from a \code{.env} file you create next to
+\code{docker-compose.yml} (it is your own file, never committed):
+
+\begin{lstlisting}
+HTTP_PROXY=http://proxy:3128
+HTTPS_PROXY=http://proxy:3128
+NO_PROXY=localhost,127.0.0.1
+\end{lstlisting}
+
+Then run the launcher again: it recreates the containers with the new values.
+Keep \code{localhost} in \code{NO\_PROXY}: the application checks its own
+health on it. If the proxy asks for a user and password, put them in its
+address: \code{http://user:password@proxy:3128}. When a download fails for a
+network reason, the \textbf{Dynawo Version} and \textbf{Load Flow} pages say
+what failed and repeat these instructions.
 
 \subsection{Installing dependencies}
 
@@ -374,9 +423,22 @@ already been downloaded on the server:
 \begin{description}[leftmargin=2em]
   \item[\textbf{Use}] Sets the executable as active for the current session.
     The currently active version is marked \emph{in use}.
+  \item[\textbf{Update}] Downloads the version again and, once the download
+    has succeeded, puts it in place of the current copy; if the download
+    fails, the current copy is kept. Useful for \code{master} and
+    \code{master\_omc}, rebuilt every night. The sessions using the version
+    keep using it. An update is refused while a simulation, a model
+    compilation or a load flow is running.
   \item[\textbf{Remove}] Deletes the extracted directory from
     \code{\textasciitilde/.config/dynawo\_ihm/dynawo\_versions/}.
 \end{description}
+
+\begin{warnbox}
+Updating a version distributed with OpenModelica (\code{master\_omc}) replaces
+its \code{ddb} folder: the models compiled into it are lost. Compile them again
+from the \textbf{Model Assembly} page (Section~\ref{sec:modelassembly}).
+The confirmation asks before going on.
+\end{warnbox}
 
 \subsection{Downloading a new version}
 
@@ -391,9 +453,12 @@ rest of the interface remains usable. Once extraction is complete a
 \begin{notebox}
 Running under Docker (Section~\ref{sec:dockerquickstart}), the last two
 versions and \code{master\_omc} are already installed and listed as available,
-so no download is needed --- just click \textbf{Use}. Downloading remains
-available for the older ones. Versions that ship with the image cannot be removed:
-\textbf{Remove} reports that they are part of the application.
+so no download is needed --- just click \textbf{Use}. They are tagged
+\textbf{Built-in}: \textbf{Update} works on them, \textbf{Remove} does not
+(the image would bring them back at the next start, and removing them would
+free no disk space). Downloading remains available for the older ones, which
+can be updated and removed. Behind a proxy, see
+Section~\ref{sec:dockerproxy}.
 \end{notebox}
 
 % ═════════════════════════════════════════════════════════════════════════════
@@ -666,8 +731,11 @@ the Dynawo executable:
     click \textbf{Download}. A live progress bar streams the extraction; once
     complete a \textbf{Use} button activates the version. Multiple downloaded
     versions can coexist; the one marked \emph{in use} is active.
-  \item[\textbf{Update}] Re-downloads and replaces a version in-place without
-    manual deletion.
+  \item[\textbf{Update}] Downloads the version again and, once the download
+    has succeeded, puts it in place of the current copy; if the download
+    fails, the current copy is kept. If it is the version in use, the
+    pypowsybl workers restart on the new one. An update is refused while a
+    simulation, a model compilation or a load flow is running.
   \item[\textbf{Remove}] Deletes the downloaded version from disk.
 \end{description}
 
@@ -677,8 +745,8 @@ new binary takes effect immediately --- no server restart required.
 \begin{notebox}
 As with Dynawo itself, running under Docker
 (Section~\ref{sec:dockerquickstart}) means the DynaFlow Launcher versions ship
-inside the image and are listed as available with no download step. Those
-versions cannot be removed.
+inside the image and are listed as available with no download step. They are
+tagged \textbf{Built-in}: they can be updated, not removed.
 \end{notebox}
 
 \subsubsection{Starting Point Mode}

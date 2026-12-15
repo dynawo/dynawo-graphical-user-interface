@@ -61,10 +61,19 @@ The launcher checks that Docker is installed and actually running, builds only
 when needed, waits until the application answers, and opens your browser on it.
 If something is missing it prints exactly what to do.
 
-No Dynawo download is needed: every Linux release listed in
+No Dynawo download is needed: the last two releases of Dynawo and DynaFlow
+Launcher, and `master_omc` (Dynawo with OpenModelica), are already inside the
+image, so the app also works without internet access. They can be updated from
+the GUI, not removed; the other releases listed in
 [`resources/dynawo_versions.json`](resources/dynawo_versions.json) and
-[`resources/dynaflow_versions.json`](resources/dynaflow_versions.json) is
-already inside the image, so the app also works without internet access.
+[`resources/dynaflow_versions.json`](resources/dynaflow_versions.json) can be
+downloaded there, then updated or removed.
+
+Behind a proxy, set `HTTP_PROXY`, `HTTPS_PROXY` and
+`NO_PROXY=localhost,127.0.0.1` in the shell before running the launcher, or in
+a `.env` file you create next to `docker-compose.yml`; Docker Desktop needs it
+too, under Settings → Resources → Proxies. Details in the user guide (Docker
+quick start, "Behind a proxy").
 
 On Linux or macOS the same setup runs via
 [`docker/start.sh`](docker/start.sh) and [`docker/stop.sh`](docker/stop.sh),
