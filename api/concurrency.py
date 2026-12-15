@@ -34,3 +34,36 @@ def pypowsybl_slot():
         yield
     finally:
         _pypowsybl_semaphore.release()
+
+
+# Load flows and security analyses in progress, from any session.
+_engine_runs = 0
+_engine_runs_lock = threading.Lock()
+
+
+@contextmanager
+def engine_run():
+    """Counts a load flow or security analysis while it runs."""
+    global _engine_runs
+    with _engine_runs_lock:
+        _engine_runs += 1
+    try:
+        yield
+    finally:
+        with _engine_runs_lock:
+            _engine_runs -= 1
+
+
+def runs_active() -> str | None:
+    """What is running on a Dynawo or DynaFlow release, from any session, or None."""
+    from api import dependencies  # its store is replaced in the tests
+
+    sessions = dependencies.store.sessions()
+    if any(s.active_runner is not None and s.active_runner.is_running() for s in sessions):
+        return "A simulation is running"
+    if any(s.compilation is not None and s.compilation.running for s in sessions):
+        return "A model compilation is running"
+    with _engine_runs_lock:
+        if _engine_runs:
+            return "A load flow or security analysis is running"
+    return None

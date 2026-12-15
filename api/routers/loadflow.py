@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from api.concurrency import pypowsybl_slot
+from api.concurrency import engine_run, pypowsybl_slot
 from api.dependencies import get_session
 from api.session_store import UserSession
 from backend import loadflow_runner
@@ -214,7 +214,7 @@ def run_loadflow(req: LfRunRequest, session: UserSession = Depends(get_session))
     outputs_dest_dir = session.session_manager.working_dir if req.provider == "DynaFlow" else None
 
     run_label = "DynaFlow simulation" if req.provider == "DynaFlow" else "Load flow"
-    with pypowsybl_slot():
+    with pypowsybl_slot(), engine_run():
         future = _pypowsybl_pool.submit(
             loadflow_runner.run_loadflow_in_worker,
             src_path, out_path, req.ac, req.parameters, req.provider, req.iidm_version,
@@ -292,7 +292,7 @@ def run_security_analysis(req: SecurityAnalysisRunRequest, session: UserSession 
     # keeping — not gated behind "keep input files" (same asymmetry as /run).
     outputs_dest_dir = session.session_manager.working_dir
 
-    with pypowsybl_slot():
+    with pypowsybl_slot(), engine_run():
         future = _pypowsybl_pool.submit(
             loadflow_runner.run_security_analysis_in_worker,
             src_path, req.element_ids, req.parameters, req.contingencies_start_time,

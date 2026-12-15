@@ -175,6 +175,11 @@ class SessionStore:
         if session:
             session.cleanup()
 
+    def sessions(self) -> list[UserSession]:
+        """The open sessions, at this instant."""
+        with self._lock:
+            return list(self._sessions.values())
+
     def evict_expired(self) -> int:
         now = time.time()
         with self._lock:

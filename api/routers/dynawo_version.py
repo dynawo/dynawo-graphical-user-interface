@@ -11,15 +11,19 @@
 import asyncio
 import json
 import os
-import shutil
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from api import dependencies
+from api.concurrency import runs_active
 from api.dependencies import get_session
 from api.session_store import UserSession
 from backend.download_manager import DownloadManager
+from backend.version_install import (
+    UpdateRefused, discard, is_builtin, is_inside, is_updating, start_update,
+)
 from backend.user_config import (
     add_local_executable,
     clear_default_executable,
@@ -64,6 +68,31 @@ def _executable_status(session: UserSession) -> dict:
     return {"exe": session.dynawo_executable or "", "jobs_xsd_error": session.jobs_schema_error}
 
 
+def _builtin(os_key: str, version: str) -> bool:
+    try:
+        return is_builtin("dynawo", os_key, version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _repoint_executable(version_dir: str) -> None:
+    """After an update: the sessions and the saved default using this release
+    get its dynawo.sh again, which reloads their jobs.xsd."""
+    exe = _find_dynawo_exe(version_dir)
+    for s in dependencies.store.sessions():
+        if s.dynawo_executable and is_inside(s.dynawo_executable, version_dir):
+            s.dynawo_executable = exe
+
+    def repoint(cfg: dict) -> None:
+        if is_inside(cfg.get("dynawo_executable") or "", version_dir):
+            if exe:
+                cfg["dynawo_executable"] = exe
+            else:
+                cfg.pop("dynawo_executable", None)
+
+    update_user_config(repoint)
+
+
 def _load_versions() -> dict:
     try:
         with open(_VERSIONS_PATH) as fh:
@@ -88,7 +117,12 @@ def get_downloaded():
             if _is_downloaded(os_key, version):
                 d = _version_dir(os_key, version)
                 exe = _find_dynawo_exe(d)
-                result.append({"os_key": os_key, "version": version, "exe": exe})
+                result.append({
+                    "os_key": os_key,
+                    "version": version,
+                    "exe": exe,
+                    "builtin": _builtin(os_key, version),
+                })
     return result
 
 
@@ -108,6 +142,28 @@ def start_download(req: DownloadRequest, session: UserSession = Depends(get_sess
     dest_dir = _version_dir(req.os_key, req.version)
     dm = DownloadManager()
     dm.start(url, dest_dir)
+    session.active_download = dm
+    session.active_download_target = (req.os_key, req.version)
+    return {"ok": True}
+
+
+@router.post("/update")
+def update_version(req: DownloadRequest, session: UserSession = Depends(get_session)):
+    """Download the version again and put it in place of the current one."""
+    existing: DownloadManager | None = session.active_download
+    if existing is not None and existing.is_running():
+        raise HTTPException(status_code=409, detail="A download is already in progress for this session")
+    url = _load_versions().get(req.os_key, {}).get(req.version, {}).get("url", "")
+    if not url:
+        raise HTTPException(status_code=404, detail="Version not found")
+    if not _is_downloaded(req.os_key, req.version):
+        raise HTTPException(status_code=404, detail="Version not downloaded")
+    d = _version_dir(req.os_key, req.version)
+    dm = DownloadManager()
+    try:
+        start_update(dm, url, d, runs_active, lambda: _repoint_executable(d))
+    except UpdateRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     session.active_download = dm
     session.active_download_target = (req.os_key, req.version)
     return {"ok": True}
@@ -151,16 +207,16 @@ def remove_version(os_key: str, version: str, session: UserSession = Depends(get
     d = _version_dir(os_key, version)
     if not os.path.isdir(d):
         raise HTTPException(status_code=404, detail="Version not found on disk")
-    # Versions baked into the Docker image are published here by
-    # docker-entrypoint.sh: as a symlink, or as a marked folder of links that
-    # also holds the models compiled there. The next start recreates them.
-    if os.path.islink(d) or os.path.exists(os.path.join(d, ".from-image")):
+    # The image would bring it back at the next start, and removing it frees no disk.
+    if _builtin(os_key, version):
         raise HTTPException(
             status_code=400,
             detail="This version ships with the application and cannot be removed",
         )
-    shutil.rmtree(d)
-    if session.dynawo_executable and session.dynawo_executable.startswith(d):
+    if is_updating(d):
+        raise HTTPException(status_code=409, detail="This version is being updated")
+    discard(d)
+    if session.dynawo_executable and is_inside(session.dynawo_executable, d):
         session.dynawo_executable = None
     return {"ok": True}
 
