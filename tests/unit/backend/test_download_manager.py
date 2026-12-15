@@ -10,10 +10,13 @@
 
 """Background download: hooks run on success and on failure."""
 
+import socket
+import urllib.error
 import zipfile
 
 import pytest
 
+from backend import download_manager
 from backend.download_manager import DownloadManager
 
 
@@ -85,3 +88,68 @@ def test_failing_on_error_keeps_the_download_error(monkeypatch, tmp_path):
     state = _run(DownloadManager(), "https://example.invalid/r.zip", str(tmp_path / "out"),
                  on_error=cleanup)
     assert state.error == "RuntimeError: Connection timed out"
+
+
+# ── Proxy hint ────────────────────────────────────────────────────────────────
+
+FAILURES = {
+    "timeout": (urllib.error.URLError(socket.timeout("timed out")), "Connection timed out"),
+    "name": (urllib.error.URLError(socket.gaierror(-2, "Name or service not known")),
+             "The server name could not be resolved"),
+    "refused": (urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+                "Connection refused"),
+    "407": (urllib.error.HTTPError("https://x", 407, "Proxy Authentication Required", {}, None),
+            "The proxy asks for a user and password (HTTP 407)"),
+    "tunnel 407": (urllib.error.URLError(OSError("Tunnel connection failed: 407 Proxy Authentication Required")),
+                   "The proxy asks for a user and password (HTTP 407)"),
+}
+
+
+def _fail_with(monkeypatch, exc):
+    def urlopen(*args, **kwargs):
+        raise exc
+    monkeypatch.setattr(download_manager.urllib.request, "urlopen", urlopen)
+
+
+@pytest.mark.parametrize("failure", FAILURES, ids=list(FAILURES))
+def test_docker_hint_on_network_failures(monkeypatch, tmp_path, failure):
+    exc, cause = FAILURES[failure]
+    _fail_with(monkeypatch, exc)
+    monkeypatch.setenv("DYNAWO_GUI_DOCKER", "1")
+    state = _run(DownloadManager(), "https://example.invalid/r.zip", str(tmp_path / "out"))
+    assert state.error.startswith(f"RuntimeError: {cause}. ")
+    assert "start script" in state.error and ".env" in state.error
+    assert ("user and password in it" in state.error) == ("407" in failure)
+    assert '"' not in state.error
+
+
+@pytest.mark.parametrize("failure", FAILURES, ids=list(FAILURES))
+def test_native_hint_on_network_failures(monkeypatch, tmp_path, failure):
+    exc, cause = FAILURES[failure]
+    _fail_with(monkeypatch, exc)
+    monkeypatch.delenv("DYNAWO_GUI_DOCKER", raising=False)
+    state = _run(DownloadManager(), "https://example.invalid/r.zip", str(tmp_path / "out"))
+    assert state.error.startswith(f"RuntimeError: {cause}. ")
+    assert "export https_proxy=" in state.error and "start script" not in state.error
+
+
+def test_native_timeout_hint_is_unchanged(monkeypatch, tmp_path):
+    _fail_with(monkeypatch, FAILURES["timeout"][0])
+    monkeypatch.delenv("DYNAWO_GUI_DOCKER", raising=False)
+    state = _run(DownloadManager(), "https://example.invalid/r.zip", str(tmp_path / "out"))
+    assert state.error == (
+        "RuntimeError: Connection timed out. If your network requires an HTTP proxy, "
+        "set the https_proxy environment variable before starting the app "
+        "(e.g. export https_proxy=http://proxy:3128) and restart."
+    )
+
+
+@pytest.mark.parametrize("exc", [
+    urllib.error.HTTPError("https://x", 404, "Not Found", {}, None),
+    urllib.error.URLError(OSError("certificate verify failed")),
+], ids=["404", "certificate"])
+def test_other_errors_pass_through(monkeypatch, tmp_path, exc):
+    _fail_with(monkeypatch, exc)
+    monkeypatch.setenv("DYNAWO_GUI_DOCKER", "1")
+    state = _run(DownloadManager(), "https://example.invalid/r.zip", str(tmp_path / "out"))
+    assert "proxy" not in state.error.lower()

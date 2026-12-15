@@ -145,9 +145,11 @@ ENV PATH="/opt/venv/bin:$PATH"
 # entrypoint links these into place instead, on every start.
 COPY --from=releases /opt/dynawo-preinstalled   /opt/dynawo-preinstalled
 COPY --from=releases /opt/dynaflow-preinstalled /opt/dynaflow-preinstalled
-# Tells the app which versions are built-in: they can be updated, not removed.
+# Tells the app which versions are built-in (they can be updated, not removed),
+# and that it runs in Docker (the proxy hint of a failed download says so).
 ENV DYNAWO_PREINSTALLED_DIR=/opt/dynawo-preinstalled \
-    DYNAFLOW_PREINSTALLED_DIR=/opt/dynaflow-preinstalled
+    DYNAFLOW_PREINSTALLED_DIR=/opt/dynaflow-preinstalled \
+    DYNAWO_GUI_DOCKER=1
 
 # Simulation logs are streamed to the browser line by line (nginx sets
 # proxy_buffering off for the same reason). Python's default block buffering

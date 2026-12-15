@@ -118,6 +118,18 @@ def test_failed_download_leaves_the_version(client, session_store, setup):
     assert sorted(p.name for p in setup.folder.iterdir()) == ["broken"]
 
 
+def test_progress_error_is_valid_json(client, session_store, setup, monkeypatch):
+    # An error text with quotes and backslashes must not break the page's JSON.parse.
+    setup.script("1.7.0").parent.mkdir(parents=True)
+    setup.script("1.7.0").write_text("old")
+    monkeypatch.setattr(f"{setup.kind.module}.runs_active",
+                        iter([None, 'A "run" in C:\\work']).__next__)
+    _update(client, session_store, setup, "1.7.0")
+    body = client.get(f"{setup.kind.prefix}/download/progress").text
+    event = json.loads(body.removeprefix("data: ").strip())
+    assert event["done"] is True and 'A "run" in C:\\work' in event["error"]
+
+
 def test_refused_while_a_run_is_active(client, setup, monkeypatch):
     os.symlink(setup.image / "master", setup.folder / "master")
     monkeypatch.setattr(f"{setup.kind.module}.runs_active", lambda: "A simulation is running")

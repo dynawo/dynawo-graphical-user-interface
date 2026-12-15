@@ -86,6 +86,11 @@ def _repoint_home(version_dir: str) -> None:
     restart_pypowsybl_pool()
 
 
+def _event(**data) -> str:
+    """One server-sent event carrying data as JSON."""
+    return f"data: {json.dumps(data)}\n\n"
+
+
 def _load_versions() -> dict:
     try:
         with open(_VERSIONS_PATH) as fh:
@@ -191,11 +196,10 @@ async def download_progress(session: UserSession = Depends(get_session)):
             return
         while dm.is_running():
             state = dm.state
-            yield f'data: {{"fraction": {state.fraction:.3f}, "text": "{state.text}", "done": false}}\n\n'
+            yield _event(fraction=round(state.fraction, 3), text=state.text, done=False)
             await asyncio.sleep(0.5)
         state = dm.state
-        error = state.error or ""
-        yield f'data: {{"fraction": 1.0, "text": "{state.text}", "done": true, "error": "{error}"}}\n\n'
+        yield _event(fraction=1.0, text=state.text, done=True, error=state.error or "")
         session.active_dynaflow_download = None
         session.active_dynaflow_download_target = None
 
