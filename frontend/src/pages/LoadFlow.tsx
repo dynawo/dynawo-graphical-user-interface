@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  Alert, Button, Card, Collapse, Flex, Input, InputNumber, Progress, Segmented, Select,
+  Alert, Button, Card, Collapse, Flex, Input, InputNumber, Popconfirm, Progress, Segmented, Select,
   Space, Switch, Table, Tag, Tooltip, Typography,
 } from 'antd'
 import {
@@ -20,6 +20,7 @@ import {
   UndoOutlined, WarningOutlined,
 } from '@ant-design/icons'
 import client from '../api/client'
+import { errorDetail } from '../api/errors'
 import DirectoryPicker from './DirectoryPicker'
 import SimOutputsModal, { type ConstraintItem, type LostEquipmentItem, type TimelineEvent } from '../components/SimOutputsModal'
 
@@ -963,6 +964,7 @@ interface DfDownloadedVersion {
   version: string
   home_dir: string | null
   in_use: boolean
+  builtin: boolean
 }
 
 interface DfProgressEvent {
@@ -1068,7 +1070,12 @@ function DynaflowLauncherSection({ onActiveChange }: { onActiveChange: (home: st
   }
 
   const handleRemove = async (os_key: string, version: string) => {
-    await client.delete(`/dynaflow-launcher/remove/${os_key}/${version}`)
+    setDownloadError(null)
+    try {
+      await client.delete(`/dynaflow-launcher/remove/${os_key}/${version}`)
+    } catch (err) {
+      setDownloadError(errorDetail(err, 'Remove failed'))
+    }
     await fetchAll()
   }
 
@@ -1077,8 +1084,7 @@ function DynaflowLauncherSection({ onActiveChange }: { onActiveChange: (home: st
     setProgress(null)
     setUpdatingVersion({ os_key, version })
     try {
-      await client.delete(`/dynaflow-launcher/remove/${os_key}/${version}`)
-      await client.post('/dynaflow-launcher/download', { os_key, version })
+      await client.post('/dynaflow-launcher/update', { os_key, version })
     } catch (err: any) {
       setDownloadError(err.response?.data?.detail ?? 'Update failed')
       setUpdatingVersion(null)
@@ -1116,7 +1122,7 @@ function DynaflowLauncherSection({ onActiveChange }: { onActiveChange: (home: st
     { title: 'OS', dataIndex: 'os_key', key: 'os_key', width: 70 },
     { title: 'Version', dataIndex: 'version', key: 'version', width: 100 },
     {
-      title: 'Status', key: 'status', width: 150,
+      title: 'Status', key: 'status', width: 190,
       render: (_: unknown, d: DfDownloadedVersion) => {
         const isUpdating = updatingVersion?.os_key === d.os_key && updatingVersion?.version === d.version
         if (isUpdating) return (
@@ -1127,9 +1133,14 @@ function DynaflowLauncherSection({ onActiveChange }: { onActiveChange: (home: st
             )}
           </div>
         )
-        return d.in_use
-          ? <Tag icon={<CheckCircleOutlined />} color="success">In use</Tag>
-          : <Tag color="default">Available</Tag>
+        return (
+          <Space size={4}>
+            {d.in_use
+              ? <Tag icon={<CheckCircleOutlined />} color="success">In use</Tag>
+              : <Tag color="default">Available</Tag>}
+            {d.builtin && <Tag color="blue">Built-in</Tag>}
+          </Space>
+        )
       },
     },
     {
@@ -1144,15 +1155,23 @@ function DynaflowLauncherSection({ onActiveChange }: { onActiveChange: (home: st
                 Use
               </Button>
             )}
-            <Button size="small" icon={<SyncOutlined />} disabled={downloading}
-              loading={isUpdating}
-              onClick={() => handleUpdate(d.os_key, d.version)}>
-              Update
-            </Button>
-            <Button size="small" danger icon={<DeleteOutlined />} disabled={downloading}
-              onClick={() => handleRemove(d.os_key, d.version)}>
-              Remove
-            </Button>
+            <Popconfirm
+              title={`Update ${d.version}?`}
+              description="Downloads it again and replaces the current copy once the download has succeeded."
+              okText="Update"
+              onConfirm={() => handleUpdate(d.os_key, d.version)}
+              disabled={downloading}>
+              <Button size="small" icon={<SyncOutlined />} disabled={downloading}
+                loading={isUpdating}>
+                Update
+              </Button>
+            </Popconfirm>
+            <Tooltip title={d.builtin ? 'Ships with the application: it can be updated, not removed' : undefined}>
+              <Button size="small" danger icon={<DeleteOutlined />} disabled={downloading || d.builtin}
+                onClick={() => handleRemove(d.os_key, d.version)}>
+                Remove
+              </Button>
+            </Tooltip>
           </Space>
         )
       },

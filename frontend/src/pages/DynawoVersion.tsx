@@ -10,14 +10,15 @@
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  Alert, Button, Card, Input, Progress, Select, Space,
-  Table, Tag, Typography,
+  Alert, Button, Card, Input, Popconfirm, Progress, Select, Space,
+  Table, Tag, Tooltip, Typography,
 } from 'antd'
 import {
   CheckCircleOutlined, DeleteOutlined, DownloadOutlined, FolderOpenOutlined,
   SyncOutlined, ThunderboltOutlined,
 } from '@ant-design/icons'
 import client from '../api/client'
+import { errorDetail } from '../api/errors'
 import DirectoryPicker from './DirectoryPicker'
 
 const { Title, Text } = Typography
@@ -26,6 +27,8 @@ interface DownloadedVersion {
   os_key: string
   version: string
   exe: string | null
+  builtin: boolean
+  openmodelica: boolean
 }
 
 interface LocalExecutable {
@@ -42,6 +45,21 @@ interface ProgressEvent {
   text: string
   done: boolean
   error?: string
+}
+
+function UpdateWarning({ openmodelica }: { openmodelica: boolean }) {
+  return (
+    <div style={{ maxWidth: 320 }}>
+      Downloads it again and replaces the current copy once the download has succeeded.
+      {openmodelica && (
+        <div style={{ marginTop: 4 }}>
+          <Text type="warning">
+            The models compiled into this version are lost: compile them again from the Model Assembly page.
+          </Text>
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default function DynawoVersion() {
@@ -104,7 +122,12 @@ export default function DynawoVersion() {
   }
 
   const handleRemove = async (os_key: string, version: string) => {
-    await client.delete(`/dynawo/remove/${os_key}/${version}`)
+    setDownloadError(null)
+    try {
+      await client.delete(`/dynawo/remove/${os_key}/${version}`)
+    } catch (err) {
+      setDownloadError(errorDetail(err, 'Remove failed'))
+    }
     await fetchAll()
   }
 
@@ -150,8 +173,7 @@ export default function DynawoVersion() {
     setProgress(null)
     setUpdatingVersion({ os_key, version })
     try {
-      await client.delete(`/dynawo/remove/${os_key}/${version}`)
-      await client.post('/dynawo/download', { os_key, version })
+      await client.post('/dynawo/update', { os_key, version })
     } catch (err: any) {
       setDownloadError(err.response?.data?.detail ?? 'Update failed')
       setUpdatingVersion(null)
@@ -189,7 +211,7 @@ export default function DynawoVersion() {
     { title: 'OS', dataIndex: 'os_key', key: 'os_key', width: 80 },
     { title: 'Version', dataIndex: 'version', key: 'version', width: 120 },
     {
-      title: 'Status', key: 'status', width: 160,
+      title: 'Status', key: 'status', width: 200,
       render: (_: unknown, d: DownloadedVersion) => {
         const isUpdating = updatingVersion?.os_key === d.os_key && updatingVersion?.version === d.version
         if (isUpdating) return (
@@ -205,9 +227,14 @@ export default function DynawoVersion() {
             )}
           </div>
         )
-        return exe && d.exe && exe === d.exe
-          ? <Tag icon={<CheckCircleOutlined />} color="success">In use</Tag>
-          : <Tag color="default">Available</Tag>
+        return (
+          <Space size={4}>
+            {exe && d.exe && exe === d.exe
+              ? <Tag icon={<CheckCircleOutlined />} color="success">In use</Tag>
+              : <Tag color="default">Available</Tag>}
+            {d.builtin && <Tag color="blue">Built-in</Tag>}
+          </Space>
+        )
       },
     },
     {
@@ -222,15 +249,23 @@ export default function DynawoVersion() {
                 Use
               </Button>
             )}
-            <Button size="small" icon={<SyncOutlined />} disabled={downloading}
-              loading={isUpdating}
-              onClick={() => handleUpdate(d.os_key, d.version)}>
-              Update
-            </Button>
-            <Button size="small" danger icon={<DeleteOutlined />} disabled={downloading}
-              onClick={() => handleRemove(d.os_key, d.version)}>
-              Remove
-            </Button>
+            <Popconfirm
+              title={`Update ${d.version}?`}
+              description={<UpdateWarning openmodelica={d.openmodelica} />}
+              okText="Update"
+              onConfirm={() => handleUpdate(d.os_key, d.version)}
+              disabled={downloading}>
+              <Button size="small" icon={<SyncOutlined />} disabled={downloading}
+                loading={isUpdating}>
+                Update
+              </Button>
+            </Popconfirm>
+            <Tooltip title={d.builtin ? 'Ships with the application: it can be updated, not removed' : undefined}>
+              <Button size="small" danger icon={<DeleteOutlined />} disabled={downloading || d.builtin}
+                onClick={() => handleRemove(d.os_key, d.version)}>
+                Remove
+              </Button>
+            </Tooltip>
           </Space>
         )
       },

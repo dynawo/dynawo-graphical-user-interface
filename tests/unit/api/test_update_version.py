@@ -202,3 +202,14 @@ def test_load_flow_counts_while_it_runs(session_store):
     with concurrency.engine_run():
         assert concurrency.runs_active() == "A load flow or security analysis is running"
     assert concurrency.runs_active() is None
+
+
+@pytest.mark.parametrize("setup", [KINDS[0]], ids=["dynawo"], indirect=True)
+def test_dynawo_release_with_openmodelica_is_flagged(client, setup):
+    for version, with_omc in (("master", True), ("1.7.0", False)):
+        setup.script(version).parent.mkdir(parents=True)
+        setup.script(version).write_text("")
+        if with_omc:
+            (setup.script(version).parent / "OpenModelica").mkdir()
+    assert _downloaded(client, setup, "master")["openmodelica"] is True
+    assert _downloaded(client, setup, "1.7.0")["openmodelica"] is False
