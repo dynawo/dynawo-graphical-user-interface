@@ -9,10 +9,37 @@
 #
 
 import os
+import re
 import shutil
 import xml.etree.ElementTree as ET
 
 _NS = "http://www.rte-france.com/dynawo"
+
+_INT_RE = re.compile(r"[+-]?\d+")
+_DOUBLE_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
+
+
+def value_error(value: str, ptype: str) -> str | None:
+    """Why `value` does not fit Dynawo type `ptype`, or None when it does.
+    An empty value (still to fill) fits any type."""
+    v = value.strip()
+    if not v:
+        return None
+    if ptype == "INT" and not _INT_RE.fullmatch(v):
+        return "expected an integer"
+    if ptype == "DOUBLE" and not _DOUBLE_RE.fullmatch(v):
+        return "expected a number"
+    return None
+
+
+def check_values(values: dict[str, str], types: dict[str, str]) -> str | None:
+    """One message for every value that does not fit its type, or None."""
+    wrong = [
+        f"{name}: {err}, got '{v}'"
+        for name, v in values.items()
+        if (err := value_error(v, types.get(name, "")))
+    ]
+    return "Wrong value(s) — " + "; ".join(wrong) if wrong else None
 
 
 def set_references(

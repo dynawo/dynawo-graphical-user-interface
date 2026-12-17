@@ -19,7 +19,7 @@ from api.session_store import UserSession
 from backend.jobs_parser import job_relative, read_solver_info
 from backend.models import ChangeLogEntry, ParameterChange
 from backend.par_parser import parse_par
-from backend.par_writer import write_par_values
+from backend.par_writer import check_values, write_par_values
 
 router = APIRouter(tags=["solver"])
 
@@ -117,6 +117,9 @@ def apply_solver_parameters(req: ApplySolverRequest, jobs_file: str | None = Non
         for k, v in req.values.items()
         if old_vals.get(k, "") != v
     ]
+    types = {p["name"]: p["type"] for p in par_set.get("pars", [])}
+    if wrong := check_values({d.name: d.new_value for d in diffs}, types):
+        raise HTTPException(status_code=422, detail=wrong)
     write_par_values(par_path, info["parId"], req.values)
     if diffs:
         session.solver_change_log.append(ChangeLogEntry(

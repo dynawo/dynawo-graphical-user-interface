@@ -11,13 +11,14 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
-  Alert, AutoComplete, Button, Card, Checkbox, Collapse, Input, Popover, Select,
+  Alert, AutoComplete, Button, Card, Checkbox, Collapse, Popover, Select,
   Space, Table, Tag, Tooltip, Typography,
 } from 'antd'
 import { LinkOutlined, RedoOutlined, RollbackOutlined, SaveOutlined } from '@ant-design/icons'
 import client from '../api/client'
 import { errorDetail } from '../api/errors'
-import { valuesEqual } from './parValues'
+import { invalidValues, valuesEqual } from './parValues'
+import ParValueInput from './ParValueInput'
 import BackLink from './BackLink'
 
 const { Title, Text } = Typography
@@ -149,6 +150,8 @@ export default function EditParameters() {
   const changed = detail
     ? detail.pars.some(p => !valuesEqual(p.value, formVals[p.name] ?? p.value, p.type))
     : false
+  const invalid = detail ? invalidValues(detail.pars, formVals) : {}
+  const nInvalid = Object.keys(invalid).length
 
   const handleApply = async () => {
     if (!selectedModelId) return
@@ -364,15 +367,17 @@ export default function EditParameters() {
                       </Checkbox>
                     </Tooltip>
                   )}
-                  <Button
-                    type="primary"
-                    icon={<SaveOutlined />}
-                    disabled={!changed}
-                    loading={saving}
-                    onClick={handleApply}
-                  >
-                    Apply changes
-                  </Button>
+                  <Tooltip title={nInvalid ? `${nInvalid} value(s) do not fit their type: fix them or put back the old value.` : undefined}>
+                    <Button
+                      type="primary"
+                      icon={<SaveOutlined />}
+                      disabled={!changed || nInvalid > 0}
+                      loading={saving}
+                      onClick={handleApply}
+                    >
+                      Apply changes
+                    </Button>
+                  </Tooltip>
                 </Space>
               }
             >
@@ -427,27 +432,14 @@ export default function EditParameters() {
                     },
                     {
                       title: 'Value', key: 'value', width: 200,
-                      render: (_: unknown, par: Par) => {
-                        const val = formVals[par.name] ?? par.value
-                        const dirty = !valuesEqual(par.value, val, par.type)
-                        if (par.type === 'BOOL') {
-                          return (
-                            <Checkbox
-                              checked={val.toLowerCase() === 'true'}
-                              onChange={e => setFormVals(prev => ({ ...prev, [par.name]: e.target.checked ? 'true' : 'false' }))}
-                            />
-                          )
-                        }
-                        return (
-                          <Input
-                            value={val}
-                            placeholder={par.value ? undefined : 'to fill'}
-                            status={!val ? 'warning' : undefined}
-                            style={{ width: '100%', borderColor: dirty ? '#faad14' : undefined }}
-                            onChange={e => setFormVals(prev => ({ ...prev, [par.name]: e.target.value }))}
-                          />
-                        )
-                      },
+                      render: (_: unknown, par: Par) => (
+                        <ParValueInput
+                          par={par}
+                          value={formVals[par.name] ?? par.value}
+                          error={invalid[par.name]}
+                          onChange={v => setFormVals(prev => ({ ...prev, [par.name]: v }))}
+                        />
+                      ),
                     },
                     {
                       key: 'reference', width: 48,

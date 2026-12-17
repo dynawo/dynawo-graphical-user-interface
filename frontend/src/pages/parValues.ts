@@ -8,14 +8,42 @@
 // SPDX-License-Identifier: MPL-2.0
 //
 
+const INT_RE = /^[+-]?\d+$/
+const DOUBLE_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
+
+/** Why `value` does not fit Dynawo type `type`, or null when it does.
+ *  An empty value (still to fill) fits any type. */
+export function valueError(value: string, type: string): string | null {
+  const v = value.trim()
+  if (!v) return null
+  if (type === 'INT' && !INT_RE.test(v)) return 'Expected an integer'
+  if (type === 'DOUBLE' && !DOUBLE_RE.test(v)) return 'Expected a number'
+  return null
+}
+
 /** Whether a value typed in a parameter page is the one of the file, for a
- *  parameter of Dynawo type `type` (BOOL, INT, DOUBLE, STRING). Numbers compare
- *  by value ("1e-3" is "0.001"); a value still to fill is empty, not a number. */
+ *  parameter of Dynawo type `type` (BOOL, INT, DOUBLE, STRING). Valid numbers
+ *  compare by value ("1e-3" is "0.001"); anything else compares as text. */
 export function valuesEqual(fileVal: string, widgetVal: string, type: string): boolean {
-  if (fileVal.trim() === widgetVal.trim() || !fileVal.trim() || !widgetVal.trim())
-    return fileVal.trim() === widgetVal.trim()
-  if (type === 'BOOL') return fileVal.trim().toLowerCase() === widgetVal.trim().toLowerCase()
-  if (type === 'INT') return parseInt(fileVal) === parseInt(widgetVal)
+  const a = fileVal.trim()
+  const b = widgetVal.trim()
+  if (a === b || !a || !b) return a === b
+  if (type === 'BOOL') return a.toLowerCase() === b.toLowerCase()
   if (type === 'STRING') return fileVal === widgetVal
-  return parseFloat(fileVal) === parseFloat(widgetVal)
+  if ((type === 'INT' || type === 'DOUBLE') && !valueError(a, type) && !valueError(b, type))
+    return Number(a) === Number(b)
+  return false
+}
+
+/** Message of each changed parameter whose new value does not fit its type. */
+export function invalidValues(
+  pars: { name: string; type: string; value: string }[], formVals: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const p of pars) {
+    const val = formVals[p.name] ?? p.value
+    const err = valuesEqual(p.value, val, p.type) ? null : valueError(val, p.type)
+    if (err) out[p.name] = err
+  }
+  return out
 }
