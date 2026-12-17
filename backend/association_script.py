@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from typing import Callable
 
-from backend import association_par, association_rules, compatibility
+from backend import association_par, association_rules, association_standin, compatibility
 from backend.association_custom import numeric_version
 from backend.association_par import FILE, GENERIC, _Assembler, spec_key
 from backend.association_rules import (
@@ -40,7 +40,7 @@ from backend.powsybl_config import _FAKE_DYNAWO_SCRIPT
 # functions, conditions are written by condition_code.
 
 SCRIPT_NAME = "dynamic_association.py"
-MODELS_JSON_NAME = "models.json"
+ADDED_MODELS_NAME = "added_models.json"
 README_NAME = "README.md"
 RUNS_DIR = "runs"
 # PowSyBl configuration and fake Dynawo, written by the script.
@@ -134,11 +134,11 @@ def read(path: str, what: str) -> bytes:
         sys.exit(f"Cannot read {what} {path}: {exc.strerror}")
 
 
-def powsybl_copy(content: bytes, name: str, tmp_dir: str) -> str:
+def powsybl_copy(content: bytes, name: str, tmp_dir: str, values: dict | None = None) -> str:
     """A copy of a .par PowSyBl can read (see for_powsybl)."""
     path = os.path.join(tmp_dir, name)
     with open(path, "wb") as fh:
-        fh.write(for_powsybl(content))
+        fh.write(for_powsybl(content, None, values))
     return path
 
 
@@ -159,8 +159,8 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--solver-par", help=f".par of the solver parameters {default(SOLVER_PAR)}")
     parser.add_argument("--solver-par-id", default=SOLVER_PAR_ID,
                         help="set to use in the solver parameters .par (default: %(default)s)")
-    parser.add_argument("--models-json", help=f"models added in the GUI, powsybl-dynawo additional models file "
-                                              f"{default(MODELS_JSON)}")
+    parser.add_argument("--added-models", help=f"models added in the GUI: their reference model and mapping "
+                                               f"{default(ADDED_MODELS)}")
     parser.add_argument("--start-time", type=float, default=START_TIME, help="(default: %(default)s s)")
     parser.add_argument("--stop-time", type=float, default=STOP_TIME, help="(default: %(default)s s)")
     parser.add_argument("--dynawo", default=DYNAWO,
@@ -184,8 +184,8 @@ def arguments() -> argparse.Namespace:
     args.network = args.network or os.path.join(HERE, NETWORK)
     args.network_par = args.network_par or par_path(NETWORK_PAR)
     args.solver_par = args.solver_par or par_path(SOLVER_PAR)
-    if args.models_json is None and MODELS_JSON:
-        args.models_json = os.path.join(HERE, MODELS_JSON)
+    if args.added_models is None and ADDED_MODELS:
+        args.added_models = os.path.join(HERE, ADDED_MODELS)
     if args.dynawo and not os.path.isfile(args.dynawo):
         parser.error(f"Dynawo not found: {args.dynawo} (see --dynawo)")
     if args.update_tool and not os.path.isfile(args.update_tool):
@@ -211,6 +211,14 @@ def write_job(args: argparse.Namespace) -> str:
     """The job PowSyBl writes with the fake Dynawo, in its run folder of runs/."""
     network = pp.network.load(args.network)
     owner, automation = select_models(network)
+    # Added models: PowSyBl writes their reference model, renamed afterwards.
+    stand_ins = json.loads(read(args.added_models, "the added models")) if args.added_models else {}
+    by_static_id = {static_id: stand_ins[model] for (_, static_id), (_, model, _) in owner.items() if model in stand_ins}
+    by_id = {dynamic_id: stand_ins[model] for dynamic_id, (_, model, _, _) in automation.items() if model in stand_ins}
+    reference = lambda model: stand_ins[model]["reference"] if model in stand_ins else model
+    owner = {key: (category, reference(model), spec) for key, (category, model, spec) in owner.items()}
+    automation = {key: (category, reference(model), spec, fields)
+                  for key, (category, model, spec, fields) in automation.items()}
     # The sets the rules use, merged into one .par as PowSyBl reads a single one.
     specs = sorted({spec for _, _, spec in owner.values()} | {spec for _, _, spec, _ in automation.values()})
     files = {name: read(args.par_path(name), "the .par") for name in {name for name, _ in specs}}
@@ -224,20 +232,23 @@ def write_job(args: argparse.Namespace) -> str:
     models_par, set_of, _ = assemble_par([(FILE, name, set_id) for name, set_id in specs], files, None)
     set_of = {(name, set_id): merged for (_, name, set_id), merged in set_of.items()}
     mapping = build_mapping(owner, automation, set_of)
+    # Values PowSyBl reads for the references, from the added models' sets.
+    specs_of = {static_id: spec for (_, static_id), (_, _, spec) in owner.items()}
+    specs_of.update({dynamic_id: spec for dynamic_id, (_, _, spec, _) in automation.items()})
+    values = {set_of[specs_of[key]]: stand_in_values(models_par, set_of[specs_of[key]], entry)
+              for key, entry in {**by_static_id, **by_id}.items()}
     report = rep.ReportNode()
     before = set(os.listdir(RUNS))
     error = None
     with tempfile.TemporaryDirectory() as tmp_dir:
         provider = {
-            "parametersFile":         powsybl_copy(models_par, "models.par", tmp_dir),
+            "parametersFile":         powsybl_copy(models_par, "models.par", tmp_dir, values),
             "network.parametersFile": powsybl_copy(read(args.network_par, "the network .par"), "network.par", tmp_dir),
             "network.parametersId":   args.network_par_id,
             "solver.type":            SOLVER_TYPE,
             "solver.parametersFile":  powsybl_copy(read(args.solver_par, "the solver .par"), "solver.par", tmp_dir),
             "solver.parametersId":    args.solver_par_id,
         }
-        if args.models_json:
-            provider["additionalModelsFile"] = os.path.abspath(args.models_json)
         parameters = dyn.Parameters(args.start_time, args.stop_time, provider)
         try:
             dyn.Simulation().run(network, mapping, parameters=parameters, report_node=report)
@@ -256,6 +267,14 @@ def write_job(args: argparse.Namespace) -> str:
             os.remove(path)
     if error or not jobs:
         sys.exit(f"PowSyBl could not write the job: {error or 'no .jobs written'}")
+    if by_static_id or by_id:
+        dyd_path = os.path.join(os.path.dirname(jobs[0]), "powsybl_dynawo.dyd")
+        dyd, missing = stand_in_dyd(read(dyd_path, "the .dyd PowSyBl wrote"), by_id, by_static_id)
+        if missing:
+            sys.exit("PowSyBl connected variables of the reference models that the added models' mappings "
+                     f"do not cover: {', '.join(missing)}")
+        with open(dyd_path, "wb") as fh:
+            fh.write(dyd)
     print(f"job written by PowSyBl for Dynawo {numeric_version(WRITE_VERSION)}:", jobs[0])
     return jobs[0]
 
@@ -369,8 +388,9 @@ python {script} --help
   set `{network_id}`).
 - `--solver-par FILE` and `--solver-par-id SET`: the same for the solver
   parameters (default: `{solver_par}`, set `{solver_id}`).
-- `--models-json`: models added in the GUI (powsybl-dynawo additional models
-  file){models_json}.
+- `--added-models`: models added in the GUI, unknown to PowSyBl{added_models}.
+  PowSyBl writes a built-in model in their place (their reference), then the
+  script gives the `.dyd` the added library and renames its variables.
 - `--start-time`, `--stop-time`: the time window, in seconds.
 
 Dynawo version:
@@ -434,7 +454,7 @@ def _fake_dynawo(generation: dict) -> str:
 
 def _constants(generation: dict, iidm: str, par_files: list[str], network: tuple, solver: tuple,
                dynawo: str | None) -> str:
-    models_json = MODELS_JSON_NAME if generation.get("additional_models") else None
+    added_models = ADDED_MODELS_NAME if generation.get("stand_ins") else None
     return "\n".join([
         "",
         "# Dynawo running the job (that selected in the GUI), see --dynawo.",
@@ -446,8 +466,8 @@ def _constants(generation: dict, iidm: str, par_files: list[str], network: tuple
         f"NETWORK_PAR, NETWORK_PAR_ID = {network[0]!r}, {network[1]!r}",
         f"SOLVER_TYPE, SOLVER_PAR, SOLVER_PAR_ID = {generation['solver_type']!r}, {solver[0]!r}, {solver[1]!r}",
         f"START_TIME, STOP_TIME = {generation['start']!r}, {generation['stop']!r}",
-        "# Models added in the GUI (powsybl-dynawo additional models file), if any.",
-        f"MODELS_JSON = {models_json!r}",
+        "# Models added in the GUI (reference model and mapping of each), if any.",
+        f"ADDED_MODELS = {added_models!r}",
         "",
         f"FILE, GENERIC, MANUAL = {FILE!r}, {GENERIC!r}, {association_par.MANUAL!r}",
         f"_NS = {association_par._NS!r}",
@@ -466,7 +486,7 @@ def _functions() -> str:
                  _Assembler, association_par.assemble_par, numeric_version,
                  compatibility.update_tool_place, compatibility.find_update_tool,
                  compatibility.update_python, compatibility.imp_shim, compatibility.run_update,
-                 compatibility.relink]
+                 compatibility.relink, association_standin.stand_in_dyd, association_standin.stand_in_values]
     return "".join("\n\n" + inspect.getsource(f) for f in functions)
 
 
@@ -544,7 +564,7 @@ def _readme(generation: dict, files: dict[str, str], par_files: list[str], netwo
         script=SCRIPT_NAME, powsybl=POWSYBL_DIR, runs=RUNS_DIR, manual=MANUAL_PAR_NAME, files=rows,
         pypowsybl=pypowsybl_version, par_files=", ".join(f"`{p}`" for p in par_files) or "none",
         example_par=par_files[0] if par_files else "NAME",
-        models_json="" if generation.get("additional_models") else ": none were added",
+        added_models="" if generation.get("stand_ins") else " (none were added)",
         network_par=network_par[0], network_id=network_par[1], solver_par=solver_par[0], solver_id=solver_par[1],
     )
 
@@ -565,7 +585,7 @@ def build_export(generation: dict, network, read: Callable[[str], bytes], dynawo
     content: dict[str, bytes] = {}      # name in the folder -> content
     roles: dict[str, str] = {}          # name in the folder -> role, for the README
     names: dict[str, str] = {}          # session file -> name in the folder
-    reserved = {SCRIPT_NAME, MODELS_JSON_NAME, README_NAME, MANUAL_PAR_NAME, GENERIC_PAR_NAME, RUNS_DIR, POWSYBL_DIR}
+    reserved = {SCRIPT_NAME, ADDED_MODELS_NAME, README_NAME, MANUAL_PAR_NAME, GENERIC_PAR_NAME, RUNS_DIR, POWSYBL_DIR}
 
     def add(session_name: str, role: str) -> str:
         """Session file copied into the folder under its own name (made unique)."""
@@ -621,8 +641,8 @@ def build_export(generation: dict, network, read: Callable[[str], bytes], dynawo
 
     folder = os.path.splitext(SCRIPT_NAME)[0]
     files = {SCRIPT_NAME: "the script", README_NAME: "this file"}
-    if generation.get("additional_models"):
-        files[MODELS_JSON_NAME] = "models added in the GUI"
+    if generation.get("stand_ins"):
+        files[ADDED_MODELS_NAME] = "models added in the GUI"
     files.update(roles)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -630,9 +650,9 @@ def build_export(generation: dict, network, read: Callable[[str], bytes], dynawo
         archive.writestr(_entry(f"{folder}/{SCRIPT_NAME}", 0o755), script)
         archive.writestr(_entry(f"{folder}/{README_NAME}", 0o644),
                          _readme(generation, files, par_files, network_par, solver_par, dynawo, pypowsybl_version))
-        if generation.get("additional_models"):
-            archive.writestr(_entry(f"{folder}/{MODELS_JSON_NAME}", 0o644),
-                             json.dumps(generation["additional_models"], indent=2))
+        if generation.get("stand_ins"):
+            archive.writestr(_entry(f"{folder}/{ADDED_MODELS_NAME}", 0o644),
+                             json.dumps(generation["stand_ins"], indent=2))
         for name, data in content.items():
             archive.writestr(_entry(f"{folder}/{name}", 0o644), data)
     return buffer.getvalue()

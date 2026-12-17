@@ -9,6 +9,7 @@
 #
 
 import io
+import json
 import re
 import zipfile
 
@@ -59,7 +60,7 @@ GENERATION = {
     "solver_type": "IDA", "solver_par": "gen_solvers.par", "solver_id": "IDAOrder2", "solver_source": "solver.par",
     "start": 0.0, "stop": 10.0,
     "dynawo_version": "1.7.1 (rev:v1.7-1250b93)",
-    "additional_models": None,
+    "stand_ins": {},
 }
 
 
@@ -112,3 +113,18 @@ def test_readme_gives_the_defaults_and_the_upgrade(folder):
     assert "`--network-par FILE` and `--network-par-id SET`" in readme
     assert "default: `manual_sets.par`,\n  set `Network`" in readme
     assert "`--update-tool`" in readme and "`--write-only`" in readme
+
+
+def test_added_models_travel_with_the_script_which_renames_them():
+    stand_ins = {"MyLoad": {"lib": "MyLoad", "reference": "LoadAlphaBeta", "mapping": {"load_terminal": "my_terminal"},
+                            "parameters": {}}}
+    archive = zipfile.ZipFile(io.BytesIO(build_export({**GENERATION, "stand_ins": stand_ins}, FakeNetwork(),
+                                                      FILES.__getitem__, DYNAWO, "1.16.1")))
+    folder = {name.split("/", 1)[1]: archive.read(name).decode() for name in archive.namelist()}
+    script = folder["dynamic_association.py"]
+    compile(script, "dynamic_association.py", "exec")
+
+    assert json.loads(folder["added_models.json"]) == stand_ins
+    assert "ADDED_MODELS = 'added_models.json'" in script
+    assert "def stand_in_dyd(" in script and "def stand_in_values(" in script
+    assert "`--added-models`" in folder["README.md"]
