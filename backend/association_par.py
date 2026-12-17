@@ -107,13 +107,14 @@ def check_rule_parameters(rule: dict, par_sets: dict[str, set[str]], generic_set
     return []
 
 
-def for_powsybl(content: bytes, placeholders: dict[str, list[str]] | None = None) -> bytes:
+def for_powsybl(content: bytes, placeholders: dict[str, list[str]] | None = None,
+                values: dict[str, dict[str, str]] | None = None) -> bytes:
     """Copy of a .par readable by PowSyBl.
 
     PowSyBl accepts only <par> and <reference>: macros are expanded into the
     sets, <refPar> and <parTable> are dropped, as are the parameters still
     without value. `placeholders` ({set id: names}) adds these parameters
-    with the value 1.
+    with the value 1, `values` ({set id: {name: value}}) those the set lacks.
     """
     root = ET.fromstring(content)
     macros = {m.get("id"): m for m in root.findall(f"{{{_NS}}}macroParameterSet")}
@@ -133,6 +134,10 @@ def for_powsybl(content: bytes, placeholders: dict[str, list[str]] | None = None
                     s.append(copy.deepcopy(child))
         for name in (placeholders or {}).get(s.get("id"), []):
             ET.SubElement(s, f"{{{_NS}}}par", {"type": "DOUBLE", "name": name, "value": "1"})
+        present = {c.get("name") for c in s}
+        for name, value in (values or {}).get(s.get("id"), {}).items():
+            if name not in present:
+                ET.SubElement(s, f"{{{_NS}}}par", {"type": "DOUBLE", "name": name, "value": value})
     return ET.tostring(root, xml_declaration=True, encoding="UTF-8")
 
 

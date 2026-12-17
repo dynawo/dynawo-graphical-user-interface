@@ -8,7 +8,6 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 
-import json
 import logging
 import os
 import re
@@ -29,14 +28,20 @@ from api.session_store import UserSession
 from backend.association_catalogue import EQUIPMENT, get_catalogue
 from backend.association_custom import (
     UNSUPPORTED_CATEGORIES,
-    additional_models_file,
-    candidates,
+    connectable,
     ddb_libraries,
+    declares,
     fits,
+    fits_a_larger_category,
+    fitting_references,
     load_shared,
+    mapping_issues,
     numeric_version,
-    probe_interfaces_in_worker,
+    probe_in_worker,
+    probe_job_in_worker,
+    reference_groups,
     save_shared,
+    suggest,
     with_custom_models,
 )
 from backend.association_generate import (
@@ -86,6 +91,8 @@ from backend.association_rule_sets import (
     valid_name,
 )
 from backend.association_script import build_export
+from backend.association_standin import stand_in_dyd, stand_in_values
+from backend.compatibility import FULL_UPGRADE_ORIGIN, check_job, find_update_tool, relink, run_update, update_python
 from backend.desc_parser import ddb_stamp, get_lib_parameters_to_set, get_lib_symbols
 from backend.jobs_parser import read_network_par, read_simulation_config, read_solver_info
 from backend.user_config import load_user_config
@@ -492,7 +499,9 @@ def post_generate(req: GenerateRequest, session: UserSession = Depends(get_sessi
     par_sets, generic_sets = _user_par_sets(session), _generic_sets()
     custom = _custom_models(session, numeric_version(dynawo_version))
     catalogue = with_custom_models(_catalogue(), custom)
-    additional = additional_models_file(custom)
+    # Added models: PowSyBl generates their reference model in their place.
+    stand_ins = {m["lib"]: {k: m[k] for k in ("lib", "reference", "mapping", "parameters")}
+                 for m in custom if m.get("reference")}
     # User .par of the network and solver sets; None: created empty, to fill.
     network_source = req.network_par_file or ref_network_par
     solver_source = req.solver_par_file or (ref_solver.par_file if ref_solver else None)
@@ -508,10 +517,11 @@ def post_generate(req: GenerateRequest, session: UserSession = Depends(get_sessi
     # PowSyBl reads converted copies of the .par files (for_powsybl); the
     # session keeps the originals.
     with tempfile.TemporaryDirectory() as tmp_dir:
-        def powsybl_copy(name: str, content: bytes, placeholders: dict[str, list[str]]) -> str:
+        def powsybl_copy(name: str, content: bytes, placeholders: dict[str, list[str]],
+                         values: dict[str, dict[str, str]] | None = None) -> str:
             path = os.path.join(tmp_dir, name)
             with open(path, "wb") as fh:
-                fh.write(for_powsybl(content, placeholders))
+                fh.write(for_powsybl(content, placeholders, values))
             return path
 
         with pypowsybl_slot():
@@ -528,6 +538,13 @@ def post_generate(req: GenerateRequest, session: UserSession = Depends(get_sessi
             )
             assignments = [{**a, "parameter_set_id": set_of[spec_key(rules[a["rule"]])]}
                            for a in resolution["assignments"]]
+            used = {a["model"] for a in assignments} & stand_ins.keys()
+            powsybl_assignments = [{**a, "model": stand_ins[a["model"]]["reference"]} if a["model"] in used else a
+                                   for a in assignments]
+            # Values PowSyBl reads for the references, from the added models' sets.
+            reference_values = {a["parameter_set_id"]: stand_in_values(models_par, a["parameter_set_id"],
+                                                                       stand_ins[a["model"]])
+                                for a in assignments if a["model"] in used}
 
             # PowSyBl reads some values (e.g. generator_H): sets left to fill get a
             # placeholder per missing value and must be regenerated once filled.
@@ -537,23 +554,18 @@ def post_generate(req: GenerateRequest, session: UserSession = Depends(get_sessi
                 "solvers.par": {solver_id} if solver_to_fill else set(),
             }
             placeholders: dict[str, dict[str, list[str]]] = {name: {} for name in fillable}
-            extra = {}
-            if additional:
-                extra["additionalModelsFile"] = os.path.join(tmp_dir, "additional_models.json")
-                with open(extra["additionalModelsFile"], "w", encoding="utf-8") as fh:
-                    json.dump(additional, fh)
             for _ in range(_MAX_PLACEHOLDER_ROUNDS):
                 result = pypowsybl_pool().submit(
                     generate_in_worker,
-                    session.session_manager.get_path(iidm_name), assignments,
+                    session.session_manager.get_path(iidm_name), powsybl_assignments,
                     {
-                        "parametersFile":         powsybl_copy("models.par", models_par, placeholders["models.par"]),
+                        "parametersFile":         powsybl_copy("models.par", models_par, placeholders["models.par"],
+                                                               reference_values),
                         "network.parametersFile": powsybl_copy("network.par", network_par, placeholders["network.par"]),
                         "network.parametersId":   network_id,
                         "solver.type":            powsybl_solver,
                         "solver.parametersFile":  powsybl_copy("solvers.par", solver_par, placeholders["solvers.par"]),
                         "solver.parametersId":    solver_id,
-                        **extra,
                     },
                     start_time, stop_time, dynawo_version,
                 ).result()
@@ -570,6 +582,17 @@ def post_generate(req: GenerateRequest, session: UserSession = Depends(get_sessi
         if "forbid default models" in result["error"]:
             detail += f" ({network_models_requirement()})"
         raise HTTPException(status_code=422, detail=detail)
+    if used:
+        by_id = {a["dynamic_model_id"]: stand_ins[a["model"]] for a in assignments
+                 if a["model"] in used and a.get("automation")}
+        by_static_id = {a["static_id"]: stand_ins[a["model"]] for a in assignments
+                        if a["model"] in used and not a.get("automation")}
+        dyd, missing = stand_in_dyd(result["files"]["powsybl_dynawo.dyd"], by_id, by_static_id)
+        if missing:
+            raise HTTPException(status_code=422, detail=(
+                "PowSyBl connected variables of the reference models that the added models' mappings do not "
+                f"cover: {', '.join(missing[:5])}{'…' if len(missing) > 5 else ''}. Add these models again."))
+        result["files"]["powsybl_dynawo.dyd"] = dyd
     result["files"].update({"models.par": models_par, "network.par": network_par, "solvers.par": solver_par})
 
     # Replace the previous generation, never a file of the user's.
@@ -615,7 +638,7 @@ def post_generate(req: GenerateRequest, session: UserSession = Depends(get_sessi
         "solver_source": solver_source,
         "start": start_time, "stop": stop_time,
         "dynawo_version": dynawo_version,
-        "additional_models": additional,
+        "stand_ins": {lib: stand_ins[lib] for lib in sorted(used)},
     }
     session.association_last_result = {
         "files":          written,
@@ -678,11 +701,19 @@ def post_import(req: ImportRequest, session: UserSession = Depends(get_session))
 class CustomModelRequest(BaseModel):
     lib: str
     category: str
+    reference: str
+    # Reference variable -> library variable (None drops a static reference);
+    # None for a library fitting the reference as is.
+    mapping: dict[str, str | None] | None = None
+    # Value the reference reads -> library parameter giving it (None: a placeholder).
+    parameters: dict[str, str | None] = {}
     shared: bool = False
 
 
-# (executable, version) -> category interfaces; executable -> (stamp, ddb symbols).
+# (executable, version) -> category interfaces; (executable, version, category)
+# -> {built-in model: interface}; executable -> (stamp, ddb symbols).
 _interfaces: dict[tuple[str, str], dict] = {}
+_references: dict[tuple[str, str, str], dict[str, dict]] = {}
 _interfaces_lock = threading.Lock()
 _ddb_symbols: dict[str, tuple[int, dict[str, tuple[list[str], list[str]]]]] = {}
 
@@ -701,47 +732,58 @@ def _symbols(exe: str) -> dict[str, tuple[list[str], list[str]]]:
     return _ddb_symbols[exe][1]
 
 
+def _built_in_models(category: str, symbols: dict) -> list[str]:
+    """Built-in models of the category whose library is in the ddb."""
+    catalogue = {c["name"]: c for c in _catalogue()}
+    return [m["name"] for m in catalogue[category]["models"]
+            if model_library(m["name"], category) in symbols] if category in catalogue else []
+
+
+def _probe_spec(category: str, models: list[str], symbols: dict) -> dict | None:
+    """What probe_in_worker needs to probe these models of the category; None
+    for a category that cannot be probed."""
+    catalogue = {c["name"]: c for c in _catalogue()}
+    if category not in catalogue or category in UNSUPPORTED_CATEGORIES or not models:
+        return None
+    if catalogue[category]["kind"] == EQUIPMENT:
+        types = {c: t for t in load_element_types() for c in t["categories"]}
+        return {"category": category, "element_type": types[category], "models": models} if category in types else None
+    # Automation systems: on an element of their first type, with the equipment
+    # model they need for their default field values.
+    automation = next((a for a in load_automation_systems() if a["category"] == category), None)
+    if automation is None:
+        return None
+    fields, _ = automation_fields(automation, None)
+    needed = required_categories(automation, fields)
+    equipment = next(({"category": c, "model": _built_in_models(c, symbols)[0]} for c in needed or []
+                      if _built_in_models(c, symbols)), None)
+    if needed and equipment is None:
+        return None
+    return {"category": category, "element_type": get_element_type(automation["element_types"][0]),
+            "models": models, "automation": {"element_fields": automation["element_fields"],
+                                              "fields": fields, "equipment": equipment}}
+
+
 def _category_interfaces(exe: str, version: str) -> dict:
     """What PowSyBl uses of a model of each supported category, probed once per
-    Dynawo with a built-in model of the category present in its ddb; a
-    category whose built-in model does not pass its own check is left out."""
+    Dynawo with the first built-in model of the category in its ddb that
+    PowSyBl keeps; a category whose built-in model does not pass its own check
+    is left out."""
     if (exe, version) in _interfaces:
         return _interfaces[(exe, version)]
     symbols = _symbols(exe)
-    catalogue = {c["name"]: c for c in _catalogue()}
-    in_ddb = lambda category: next((m["name"] for m in catalogue[category]["models"]
-                                    if model_library(m["name"], category) in symbols), None)
-    types = {c: t for t in load_element_types() for c in t["categories"]}
-    probes = []
-    for category in catalogue.values():
-        if category["kind"] != EQUIPMENT or category["name"] in UNSUPPORTED_CATEGORIES or category["name"] not in types:
-            continue
-        model = in_ddb(category["name"])
-        if model:
-            probes.append({"category": category["name"], "element_type": types[category["name"]], "model": model})
-    # Automation systems: on an element of their first type, with the equipment
-    # model they need for their default field values.
-    for automation in load_automation_systems():
-        category = automation["category"]
-        model = in_ddb(category) if category in catalogue else None
-        if not model:
-            continue
-        fields, _ = automation_fields(automation, None)
-        needed = required_categories(automation, fields)
-        equipment = next(({"category": c, "model": in_ddb(c)} for c in needed or [] if c in catalogue and in_ddb(c)), None)
-        if needed and equipment is None:
-            continue
-        probes.append({"category": category, "element_type": get_element_type(automation["element_types"][0]),
-                       "model": model, "automation": {"element_fields": automation["element_fields"],
-                                                      "fields": fields, "equipment": equipment}})
+    probes = [spec for c in _catalogue() if (spec := _probe_spec(c["name"], _built_in_models(c["name"], symbols), symbols))]
     with pypowsybl_slot():
-        interfaces = pypowsybl_pool().submit(probe_interfaces_in_worker, version, probes).result()
-    for probe in probes:
-        interface = interfaces.get(probe["category"], {})
-        lib = model_library(probe["model"], probe["category"])
-        if "error" not in interface and (not interface.get("internal") or not fits(symbols[lib], interface)):
-            interfaces[probe["category"]] = {"error": "requirements of this category could not be determined"}
-        interface["automation"] = "automation" in probe
+        results = pypowsybl_pool().submit(probe_in_worker, version, probes).result()
+    interfaces = {}
+    for probe, interface in zip(probes, results):
+        lib = model_library(interface.get("model", ""), probe["category"])
+        if "error" not in interface and (lib not in symbols or not fits(symbols[lib], interface)):
+            missing = [v for v in interface["variables"] if not declares(symbols.get(lib, ([], []))[0], [v])] \
+                + [p for p in interface["parameters"] if p not in symbols.get(lib, ([], []))[1]]
+            interface = {"error": (f"PowSyBl uses {', '.join(missing[:3])}{'…' if len(missing) > 3 else ''}, which "
+                                   f"its built-in model {interface['model']} does not declare in this Dynawo")}
+        interfaces[probe["category"]] = {**interface, "automation": "automation" in probe}
     _interfaces[(exe, version)] = interfaces
     return interfaces
 
@@ -759,57 +801,188 @@ def powsybl_interfaces(session: UserSession) -> dict[str, dict]:
         return {}
 
 
-def _custom_candidates(session: UserSession, category: str) -> tuple[str, list[str]]:
-    """(Dynawo version, libraries of its ddb that can be added to `category`)."""
-    if category in UNSUPPORTED_CATEGORIES:
-        raise HTTPException(status_code=400, detail=f"Models cannot be added to the category '{category}'")
-    exe, version = _required_dynawo(session)
-    interfaces = _category_interfaces(exe, version)
-    if category not in interfaces or "error" in interfaces[category]:
-        raise HTTPException(status_code=400, detail=f"Models cannot be added to the category '{category}'")
+def _category_references(exe: str, version: str, category: str) -> dict[str, dict]:
+    """What PowSyBl uses of each built-in model of the category in the ddb,
+    each generated alone: {model: interface or {error}}."""
+    key = (exe, version, category)
+    with _interfaces_lock:
+        if key not in _references:
+            symbols = _symbols(exe)
+            models = _built_in_models(category, symbols)
+            if _probe_spec(category, models, symbols) is None:
+                raise HTTPException(status_code=400, detail=f"Models cannot be added to the category '{category}'")
+            probes = [_probe_spec(category, [m], symbols) for m in models]
+            with pypowsybl_slot():
+                results = pypowsybl_pool().submit(probe_in_worker, version, probes).result()
+            _references[key] = dict(zip(models, results))
+    return _references[key]
+
+
+def _reference(exe: str, version: str, category: str, reference: str) -> dict:
+    interface = _category_references(exe, version, category).get(reference)
+    if interface is None:
+        raise HTTPException(status_code=400, detail=f"'{reference}' is not a built-in model of '{category}' in this Dynawo")
+    if "error" in interface:
+        raise HTTPException(status_code=400, detail=f"PowSyBl cannot generate '{reference}': {interface['error']}")
+    return interface
+
+
+def _unknown_library(session: UserSession, exe: str, lib: str) -> tuple[list[str], list[str]]:
+    """(variables, parameters) of a library of the ddb that is no model of the catalogue."""
+    symbols = _unknown_libraries(session, exe).get(lib)
+    if symbols is None:
+        raise HTTPException(status_code=400, detail=f"'{lib}' is not a library of this Dynawo unknown to PowSyBl")
+    return symbols
+
+
+def _unknown_libraries(session: UserSession, exe: str) -> dict[str, tuple[list[str], list[str]]]:
+    """Libraries of the ddb that are no model of the catalogue, added ones included."""
     known = {model_library(m["name"], c["name"]) for c in _session_catalogue(session) for m in c["models"]}
-    libraries = {lib: s for lib, s in _symbols(exe).items() if lib not in known}
-    # Equipment and automation-system interfaces are compared among themselves.
-    automation = interfaces[category].get("automation", False)
-    same_kind = {c: i for c, i in interfaces.items() if i.get("automation", False) == automation}
-    return numeric_version(version), sorted(candidates(category, same_kind, libraries))
+    return {lib: s for lib, s in _symbols(exe).items() if lib not in known}
 
 
 @router.get("/custom-models")
 def get_custom_models(session: UserSession = Depends(get_session)):
-    """Models added for the selected Dynawo version, shared and live."""
+    """Models added for the selected Dynawo version, shared and live; those
+    added before mappings existed are flagged `needs_mapping`."""
     selected = _selected_dynawo(session)
     if selected is None:
         return {"dynawo_version": None, "models": []}
     version = numeric_version(selected[1])
-    return {"dynawo_version": version, "models": _custom_models(session, version)}
+    return {"dynawo_version": version,
+            "models": [{**m, "needs_mapping": not m.get("reference")} for m in _custom_models(session, version)]}
 
 
 @router.get("/custom-models/candidates")
 def get_custom_model_candidates(category: str, session: UserSession = Depends(get_session)):
-    """Libraries of the selected Dynawo that PowSyBl does not know and that fit `category`."""
-    version, libs = _custom_candidates(session, category)
-    return {"dynawo_version": version, "category": category, "candidates": libs}
+    """Libraries of the selected Dynawo that PowSyBl does not know: those fitting
+    a built-in model of `category` as is, with the built-in models they can be
+    generated as (the largest first), and the others, which need a mapping."""
+    exe, version = _required_dynawo(session)
+    references = _category_references(exe, version, category)
+    interfaces = powsybl_interfaces(session)
+    fitting, others = [], []
+    for lib, symbols in sorted(_unknown_libraries(session, exe).items()):
+        refs = fitting_references(symbols, references)
+        if refs and not fits_a_larger_category(symbols, references[refs[0]], category, interfaces):
+            fitting.append({"lib": lib, "references": refs})
+        else:
+            others.append(lib)
+    return {"dynawo_version": numeric_version(version), "category": category,
+            "references": [m for m, i in references.items() if "error" not in i],
+            "fitting": fitting, "others": others}
+
+
+@router.get("/custom-models/mapping")
+def get_custom_model_mapping(category: str, reference: str, lib: str, session: UserSession = Depends(get_session)):
+    """What PowSyBl uses of the reference model, with a suggested library
+    variable or parameter for each, and the library's names to choose from."""
+    exe, version = _required_dynawo(session)
+    variables, parameters = _unknown_library(session, exe, lib)
+    interface = _reference(exe, version, category, reference)
+    targets = connectable(variables)
+    row = lambda name, kind, names: {"name": name, "kind": kind, "suggested": suggest(name, names)}
+    return {
+        "reference": reference,
+        "variables": [row(v, "connection", targets) for v in interface["connected"]]
+        + [row(v, "static", targets) for v in interface["static"]],
+        "parameters": [row(p, "parameter", parameters) for p in interface["parameters"]],
+        "library_variables": targets, "library_parameters": sorted(parameters),
+    }
+
+
+@router.get("/custom-models/references")
+def get_custom_model_references(category: str, lib: str, session: UserSession = Depends(get_session)):
+    """The built-in models of `category` a library needing a mapping could be
+    generated as, grouped by what PowSyBl uses of them, the most promising first."""
+    exe, version = _required_dynawo(session)
+    return {"groups": reference_groups(_unknown_library(session, exe, lib),
+                                       _category_references(exe, version, category))}
+
+
+def _new_model(req: CustomModelRequest, session: UserSession) -> tuple[dict, dict]:
+    """(added model, reference interface) of a request, its mapping checked;
+    without a mapping, the library must declare the reference's names as is."""
+    exe, full_version = _required_dynawo(session)
+    symbols = _unknown_library(session, exe, req.lib)
+    interface = _reference(exe, full_version, req.category, req.reference)
+    if req.mapping is None:
+        if not fits(symbols, interface):
+            raise HTTPException(status_code=400, detail=f"'{req.lib}' does not declare what PowSyBl uses of "
+                                                        f"'{req.reference}': map its variables")
+        mapping = {v: v for v in interface["variables"]}
+        parameters = {p: p for p in interface["parameters"]}
+    else:
+        mapping = {v: req.mapping.get(v) for v in interface["variables"]}
+        parameters = {p: req.parameters.get(p) for p in interface["parameters"]}
+        issues = mapping_issues(interface, {v: t for v, t in req.mapping.items() if v in mapping}, parameters, symbols)
+        if issues:
+            raise HTTPException(status_code=400, detail="The mapping is not complete: " + "; ".join(issues))
+    version = numeric_version(full_version)
+    model = {
+        "lib": req.lib, "category": req.category, "reference": req.reference,
+        "mapping": mapping, "parameters": parameters, "dynawo_version": version,
+        "doc": f"Added from the ddb of Dynawo {version}, generated as {req.reference}.",
+    }
+    return model, interface
+
+
+@router.post("/custom-models/check")
+def check_custom_model(req: CustomModelRequest, session: UserSession = Depends(get_session)):
+    """Generate the model alone as it would be added: PowSyBl writes its
+    reference, the library replaces it, Dynawo's update tool upgrades the job to
+    the selected Dynawo when it has one, then the job is checked against its
+    ddb. Returns {upgrade: why it was not upgraded or None, issues: errors}."""
+    exe, full_version = _required_dynawo(session)
+    model, _ = _new_model(req, session)
+    symbols = _symbols(exe)
+    probe = _probe_spec(req.category, [req.reference], symbols)
+    # The set holds the library's parameters: update scripts may read them.
+    with pypowsybl_slot():
+        job = pypowsybl_pool().submit(probe_job_in_worker, full_version, probe, {"P": symbols[req.lib][1]}).result()
+    if "error" in job:
+        raise HTTPException(status_code=422, detail=f"PowSyBl could not generate '{req.reference}': {job['error']}")
+    dyd, missing = stand_in_dyd(job["files"]["powsybl_dynawo.dyd"], {job["model_id"]: model}, {})
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        written = os.path.join(tmp_dir, "written")
+        os.makedirs(written)
+        for name, data in {**job["files"], "powsybl_dynawo.dyd": dyd}.items():
+            with open(os.path.join(written, name), "wb") as fh:
+                fh.write(data)
+        folder, upgrade = written, None
+        tool, python = find_update_tool(exe), update_python()
+        if not tool or not python:
+            upgrade = ("not upgraded: the update tool needs a Python with lxml" if tool
+                       else "not upgraded: this Dynawo has no update tool")
+        else:
+            try:
+                result = run_update(tool, python, os.path.join(written, "powsybl_dynawo.jobs"), FULL_UPGRADE_ORIGIN,
+                                    numeric_version(full_version), os.path.join(tmp_dir, "out"))
+                folder = os.path.join(tmp_dir, "upgraded")
+                os.makedirs(folder)
+                for name, path in result["files"].items():
+                    with open(os.path.join(folder, name), "wb") as fh:
+                        fh.write(relink(path, set(result["files"])))
+            except RuntimeError as exc:
+                upgrade = f"the update tool failed: {str(exc)[-500:]}"
+        report = check_job(folder, "powsybl_dynawo.jobs", exe)
+    # Errors only: the parameter set is the check's own, its warnings say nothing of the model.
+    issues = [i for i in report["issues"] if i["level"] == "error"]
+    issues += [{"level": "error", "message": f"variable '{m.split(': ', 1)[1]}' not covered by the mapping"}
+               for m in missing]
+    return {"upgrade": upgrade, "issues": issues}
 
 
 @router.post("/custom-models")
 def post_custom_model(req: CustomModelRequest, session: UserSession = Depends(get_session)):
-    """Add a model for the selected Dynawo version, shared or for this session only."""
-    version, libs = _custom_candidates(session, req.category)
-    if req.lib not in libs:
-        raise HTTPException(status_code=400, detail=f"'{req.lib}' cannot be added to the category '{req.category}'")
-    exe, full_version = _required_dynawo(session)
-    model = {
-        "lib": req.lib, "category": req.category,
-        "internal": _category_interfaces(exe, full_version)[req.category]["internal"],
-        "dynawo_version": version,
-        "doc": f"Added from the ddb of Dynawo {version}.",
-    }
+    """Add a model for the selected Dynawo version, shared or for this session
+    only, generated as its reference model with its variables mapped."""
+    model, _ = _new_model(req, session)
     if req.shared:
         save_shared(load_shared() + [model])
     else:
         session.association_custom_models.append(model)
-    return {"dynawo_version": version, "models": _custom_models(session, version)}
+    return get_custom_models(session)
 
 
 @router.delete("/custom-models/{lib}")
@@ -822,7 +995,7 @@ def delete_custom_model(lib: str, shared: bool, session: UserSession = Depends(g
         save_shared([m for m in load_shared() if keep(m)])
     else:
         session.association_custom_models = [m for m in session.association_custom_models if keep(m)]
-    return {"dynawo_version": version, "models": _custom_models(session, version)}
+    return get_custom_models(session)
 
 
 # ── Saved rule sets ───────────────────────────────────────────────────────────
