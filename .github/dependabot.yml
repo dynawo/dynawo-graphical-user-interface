@@ -1,0 +1,9 @@
+# Opens a pull request when a new pypowsybl version is out.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: pypowsybl
