@@ -46,6 +46,18 @@ def test_two_users_do_not_see_each_others_files(client, upload, session_store):
     assert other_user.cookies.get("session_id") != client.cookies.get("session_id")
 
 
+def test_heartbeat_keeps_an_idle_session_alive(client, upload, session_store):
+    upload("par/macro_and_sets.par")
+    session = session_store.get(client.cookies.get("session_id"))
+    session.last_active -= 3000
+
+    assert client.post("/api/auth/heartbeat").status_code == 200
+    session.last_active -= 3000
+
+    assert session_store.evict_expired() == 0
+    assert [f["name"] for f in client.get("/api/files/").json()] == ["macro_and_sets.par"]
+
+
 def test_unknown_session_cookie_gets_a_new_session(session_store):
     browser = TestClient(app, cookies={"session_id": "expired-or-forged"})
 

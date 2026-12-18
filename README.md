@@ -249,7 +249,7 @@ LaTeX log is in `docs/user_guide.log`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SESSION_TTL` | `3600` | Seconds of inactivity before a session is evicted and its temp dir deleted |
+| `SESSION_TTL` | `3600` | Seconds of inactivity before a session is evicted and its temp dir deleted; an open browser tab keeps its session alive |
 | `MAX_CONCURRENT_SIMS` | `4` | Maximum number of Dynawo processes that can run simultaneously across all users |
 | `MAX_CONCURRENT_PYPOWSYBL` | `4` | Maximum number of simultaneous pypowsybl-heavy operations (NAD/SLD/diff rendering, load flow runs) across all users; excess requests get an immediate 503 |
 | `PYPOWSYBL_WORKERS` | `2` | Number of persistent worker processes used to run load flows (OpenLoadFlow/DynaFlow) in parallel, each with its own embedded JVM |
@@ -263,7 +263,7 @@ LaTeX log is in `docs/user_guide.log`.
 
 - `backend/` is the shared Python library — imported by `api/` and never duplicated
 - Sessions are anonymous and auto-created on first request; each browser tab gets its own isolated workspace
-- Session data (uploaded files, network object, run history) lives in memory and is cleaned up after `SESSION_TTL` seconds of inactivity
+- Session data (uploaded files, network object, run history) lives in memory and is cleaned up after `SESSION_TTL` seconds of inactivity; an open tab sends a heartbeat every 5 minutes, so only a closed tab becomes inactive
 
 ---
 

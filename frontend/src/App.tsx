@@ -18,6 +18,8 @@ import { setUnsavedChanges, unsavedChanges } from './unsavedChanges'
 // Module-level promise — created once regardless of StrictMode double-mount.
 // Ensures exactly one session-init request is made on app startup.
 let _sessionInit: Promise<void> | null = null
+const HEARTBEAT_MS = 5 * 60 * 1000
+
 function initSession() {
   if (!_sessionInit) _sessionInit = client.get('/files/').then(() => {})
   return _sessionInit
@@ -208,6 +210,12 @@ export default function App() {
   // own session and leaving orphaned temp dirs in /tmp.
   useEffect(() => {
     initSession().finally(() => setSessionReady(true))
+  }, [])
+
+  // Keep the session alive while the tab is open, even when the user is away.
+  useEffect(() => {
+    const id = setInterval(() => { client.post('/auth/heartbeat').catch(() => {}) }, HEARTBEAT_MS)
+    return () => clearInterval(id)
   }, [])
 
   if (!sessionReady) return null
