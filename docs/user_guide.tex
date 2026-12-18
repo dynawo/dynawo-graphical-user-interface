@@ -1397,10 +1397,39 @@ The preview lists those still without one.
 \end{warnbox}
 
 \paragraph{Add a model\ldots} Next to the model list, adds a library of the
-selected Dynawo that pypowsybl does not know. Only the libraries fitting the
-category are offered (same variables and parameters as its built-in models).
+selected Dynawo that pypowsybl does not know. PowSyBl generates a built-in
+model of the category in its place, with everything PowSyBl builds around it
+(network connection, frequency synchronization, static references); the
+library then replaces it in the generated \ftype{dyd}. After choosing the
+category, the libraries come in two groups:
+\begin{itemize}[leftmargin=2em]
+  \item \emph{Fit a built-in model of the category}: the library declares the
+    names PowSyBl uses for one of them. Choose it and add it. When it fits
+    built-in models PowSyBl connects differently (e.g.\ a \emph{Dangling}
+    HVDC model or not), \textbf{generated as} picks which one, the one with
+    the most connections first.
+  \item \emph{Need their variables mapped}: choose the built-in model it is
+    \textbf{generated as}. The built-in models are grouped by what PowSyBl
+    connects (whatever their prefix), each group showing its connections, the
+    library variables it would leave unconnected (e.g.\ a frequency input with
+    a group not connecting one) and its number of guesses; the most promising
+    group comes first, and those needing a variable the library lacks cannot
+    be chosen. What PowSyBl connects comes from that model. Then check the
+    variable of the library taking the place of each one PowSyBl uses,
+    suggested from the end of the names (\code{WTG4A\_injector\_running}
+    $\to$ \code{GFL\_running}, marked \emph{guess}). A \emph{connection}
+    needs a variable of the library, a \emph{static reference} left empty is
+    dropped, a \emph{value read} by PowSyBl (e.g.\ \code{generator\_H})
+    comes from the library parameter chosen in the rule's set, or a
+    placeholder.
+\end{itemize}
+\textbf{Check} generates the model alone as it would be added, upgrades the
+job to the selected Dynawo with its update tool, and checks it against the
+\code{ddb} (Section~\ref{sec:compatibility}): it reports the variables the
+library does not declare, or why the job could not be upgraded.
 The model is kept \textbf{for this session} or \textbf{for all sessions}, for
-that Dynawo version only.
+that Dynawo version only. Models added by earlier versions of the GUI are no
+longer offered and must be added again.
 
 \subsection{Preview}
 
@@ -1470,7 +1499,9 @@ more recent Dynawo, upgrade the job before running it
 \textbf{Export as Python script} downloads the last generation as a folder
 (zip) to run outside the GUI: \code{dynamic\_association.py}, the network, the
 user's \ftype{par} files the rules use (the sets filled in the GUI go to
-\code{manual\_sets.par}), the added models and a \code{README.md}. The script
+\code{manual\_sets.par}), the added models (\code{added\_models.json}: their
+reference and mapping, applied by the script as by the GUI) and a
+\code{README.md}. The script
 needs pypowsybl, and \code{lxml} for the upgrade:
 
 \begin{lstlisting}

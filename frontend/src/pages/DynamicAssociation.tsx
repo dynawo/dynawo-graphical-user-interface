@@ -32,7 +32,20 @@ type UiRule = Rule & { _key: number }
 
 interface ElementType { id: string; label: string }
 interface Attribute { name: string; kind: 'number' | 'boolean' | 'text'; operators: string[]; values: string[] | null }
-interface CustomModel { lib: string; category: string; dynawo_version: string; shared: boolean }
+interface CustomModel {
+  lib: string; category: string; dynawo_version: string; shared: boolean; reference?: string; needs_mapping: boolean
+}
+interface Candidates { references: string[]; fitting: { lib: string; references: string[] }[]; others: string[] }
+interface ReferenceGroup {
+  reference: string; similar: string[]; connections: string[]; missing: string[]; unconnected: string[]
+  guesses: number; usable: boolean
+}
+interface CheckResult { upgrade: string | null; issues: { message: string; examples?: string[] }[] }
+interface MappingRow { name: string; kind: 'connection' | 'static' | 'parameter'; suggested: string | null }
+interface MappingInfo {
+  reference: string; variables: MappingRow[]; parameters: MappingRow[]
+  library_variables: string[]; library_parameters: string[]
+}
 interface ParFile { name: string; sets: string[] }
 interface ParamSources { files: ParFile[]; generic: { available: boolean; sets: string[] } }
 interface RuleReport { index: number; matched: number; applied: number; errors: string[]; warnings: string[] }
@@ -358,8 +371,26 @@ function RuleCard({ rule, index, count, report, elementTypes, attributes, notCon
 
 // ── Adding a model ────────────────────────────────────────────────────────────
 
-// Libraries of the selected Dynawo unknown to PowSyBl that fit the chosen
-// category, equipment or automation system.
+// Option of a group of built-in models: what PowSyBl connects, and how well the library matches it.
+function groupLabel(g: ReferenceGroup) {
+  return (
+    <Space orientation="vertical" size={0}>
+      <span>{g.reference}{g.similar.length > 0 && <Text type="secondary"> (+{g.similar.length} similar)</Text>}</span>
+      <Text type="secondary" style={{ fontSize: 12 }}>connects {g.connections.join(', ')}</Text>
+      <Space size={4} wrap>
+        {!g.usable && <Tag color="error">nothing for {g.missing.join(', ')}</Tag>}
+        {g.usable && g.unconnected.length > 0 && <Tag color="warning">leaves {g.unconnected.join(', ')} unconnected</Tag>}
+        {g.usable && g.guesses > 0 && <Tag>{g.guesses} guess{g.guesses > 1 ? 'es' : ''}</Tag>}
+      </Space>
+    </Space>
+  )
+}
+
+// A library of the selected Dynawo unknown to PowSyBl, added to a category:
+// PowSyBl generates a built-in model of the category (the reference) in its
+// place, then the generated .dyd is given the library. A library declaring
+// the reference's names as is needs nothing more; another one gets the
+// reference's variables mapped onto its own.
 function AddModelDialog({ open, categories, onClose, onAdded, onRemoved }: {
   open: boolean
   categories: { value: string; label: string }[]
@@ -368,28 +399,85 @@ function AddModelDialog({ open, categories, onClose, onAdded, onRemoved }: {
   onRemoved: () => void
 }) {
   const [category, setCategory] = useState<string | undefined>(undefined)
-  const [candidates, setCandidates] = useState<string[] | null>(null)
+  const [candidates, setCandidates] = useState<Candidates | null>(null)
   const [lib, setLib] = useState<string | undefined>(undefined)
+  const [reference, setReference] = useState<string | undefined>(undefined)
+  // Built-in models a library needing a mapping can be generated as, the most promising first.
+  const [groups, setGroups] = useState<ReferenceGroup[] | null>(null)
+  const [info, setInfo] = useState<MappingInfo | null>(null)
+  const [checked, setChecked] = useState<CheckResult | null>(null)
+  // Reference name -> library name; null: static reference dropped, value read left to a placeholder.
+  const [mapping, setMapping] = useState<Record<string, string | null>>({})
   const [shared, setShared] = useState(false)
   const [added, setAdded] = useState<{ dynawo_version: string | null; models: CustomModel[] }>({ dynawo_version: null, models: [] })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const fitting = candidates?.fitting.find(f => f.lib === lib)
+  const complete = !!lib && !!reference && (!!fitting
+    || (!!info && info.variables.every(row => row.kind !== 'connection' || !!mapping[row.name])))
+
   const loadAdded = () => client.get<{ dynawo_version: string | null; models: CustomModel[] }>('/dynamic-association/custom-models')
     .then(res => setAdded(res.data))
     .catch(err => setError(errorDetail(err, 'Could not read the added models')))
+  const clear = () => {
+    setLib(undefined); setReference(undefined); setGroups(null); setInfo(null); setMapping({}); setChecked(null); setError(null)
+  }
   const chooseCategory = (c: string) => {
-    setCategory(c); setLib(undefined); setCandidates(null); setError(null); setBusy(true)
-    client.get<{ candidates: string[] }>('/dynamic-association/custom-models/candidates', { params: { category: c } })
-      .then(res => setCandidates(res.data.candidates))
+    setCategory(c); setCandidates(null); clear(); setBusy(true)
+    client.get<Candidates>('/dynamic-association/custom-models/candidates', { params: { category: c } })
+      .then(res => setCandidates(res.data))
       .catch(err => setError(errorDetail(err, 'Could not list the libraries')))
       .finally(() => setBusy(false))
   }
+  const loadMapping = (l: string, r: string) => {
+    setInfo(null); setMapping({}); setChecked(null); setError(null); setBusy(true)
+    client.get<MappingInfo>('/dynamic-association/custom-models/mapping', { params: { category, reference: r, lib: l } })
+      .then(res => {
+        setInfo(res.data)
+        setMapping(Object.fromEntries([...res.data.variables, ...res.data.parameters].map(row => [row.name, row.suggested])))
+      })
+      .catch(err => setError(errorDetail(err, 'Could not read what PowSyBl uses of the reference')))
+      .finally(() => setBusy(false))
+  }
+  const chooseLib = (l: string) => {
+    if (!candidates) return
+    clear(); setLib(l)
+    const fit = candidates.fitting.find(f => f.lib === l)
+    if (fit) { setReference(fit.references[0]); return }
+    setBusy(true)
+    client.get<{ groups: ReferenceGroup[] }>('/dynamic-association/custom-models/references', { params: { category, lib: l } })
+      .then(res => {
+        setGroups(res.data.groups)
+        const best = res.data.groups.find(g => g.usable)
+        if (best) { setReference(best.reference); loadMapping(l, best.reference) }
+      })
+      .catch(err => setError(errorDetail(err, 'Could not rank the built-in models')))
+      .finally(() => setBusy(false))
+  }
+  const chooseReference = (r: string) => {
+    setReference(r); setChecked(null)
+    if (lib && !fitting) loadMapping(lib, r)
+  }
+  const request = () => {
+    const pick = (rows: MappingRow[]) => Object.fromEntries(rows.map(row => [row.name, mapping[row.name] ?? null]))
+    return {
+      lib, category, reference, shared,
+      ...(info && !fitting ? { mapping: pick(info.variables), parameters: pick(info.parameters) } : {}),
+    }
+  }
+  const check = () => {
+    setBusy(true); setChecked(null); setError(null)
+    client.post<CheckResult>('/dynamic-association/custom-models/check', request())
+      .then(res => setChecked(res.data))
+      .catch(err => setError(errorDetail(err, 'Could not check the model')))
+      .finally(() => setBusy(false))
+  }
   const add = () => {
-    if (!category || !lib) return
+    if (!category || !lib || !reference || !complete) return
     setBusy(true); setError(null)
-    client.post('/dynamic-association/custom-models', { lib, category, shared })
-      .then(() => { onAdded(lib); setLib(undefined); setCandidates(null); setCategory(undefined) })
+    client.post('/dynamic-association/custom-models', request())
+      .then(() => { onAdded(lib); clear(); setCandidates(null); setCategory(undefined) })
       .catch(err => setError(errorDetail(err, 'Could not add the model')))
       .finally(() => setBusy(false))
   }
@@ -397,27 +485,92 @@ function AddModelDialog({ open, categories, onClose, onAdded, onRemoved }: {
     .then(() => { loadAdded(); onRemoved() })
     .catch(err => setError(errorDetail(err, 'Could not remove the model')))
 
+  const kindLabel = { connection: 'connection', static: 'static reference', parameter: 'value read' }
+  const target = (row: MappingRow) => {
+    const options = (row.kind === 'parameter' ? info?.library_parameters : info?.library_variables) ?? []
+    const value = mapping[row.name]
+    const empty = row.kind === 'connection' ? 'required' : row.kind === 'static' ? 'dropped' : 'placeholder (1)'
+    return (
+      <Space.Compact style={{ width: '100%' }}>
+        <Select showSearch allowClear size="small" style={{ width: '100%' }} placeholder={empty}
+          status={row.kind === 'connection' && !value ? 'error' : undefined}
+          value={value ?? undefined} options={options.map(o => ({ value: o, label: o }))}
+          onChange={(v?: string) => { setMapping(m => ({ ...m, [row.name]: v ?? null })); setChecked(null) }} />
+        {value && value === row.suggested && value !== row.name && (
+          <Tooltip title="Suggested from the end of the names: check it"><Tag color="warning">guess</Tag></Tooltip>
+        )}
+      </Space.Compact>
+    )
+  }
+
   return (
     <Modal open={open} title="Add a model" onCancel={onClose} afterOpenChange={visible => { if (visible) loadAdded() }}
-      okText="Add" onOk={add} okButtonProps={{ disabled: !lib, loading: busy && !!lib }} width={640} destroyOnHidden>
+      footer={<Space>
+        <Tooltip title="Generate the model alone as it would be added, upgrade it to the selected Dynawo and check it against its ddb">
+          <Button disabled={!complete || busy} onClick={check}>Check</Button>
+        </Tooltip>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button type="primary" disabled={!complete} loading={busy && complete} onClick={add}>Add</Button>
+      </Space>}
+      width={info && !fitting ? 900 : 640} destroyOnHidden>
       <Space orientation="vertical" style={{ width: '100%' }} size={12}>
         <Text type="secondary">
-          Libraries of the selected Dynawo{added.dynawo_version ? ` (${added.dynawo_version})` : ''} that PowSyBl does not
-          know and that fit the category. An added model is offered only with this Dynawo version.
+          Libraries of the selected Dynawo{added.dynawo_version ? ` (${added.dynawo_version})` : ''} that PowSyBl does
+          not know. PowSyBl generates a built-in model of the category in their place, then the library replaces it.
+          An added model is offered only with this Dynawo version.
         </Text>
         <Space wrap>
           <Text>Category</Text>
           <Select style={{ width: 260 }} placeholder="category" value={category}
             options={categories} onChange={chooseCategory} />
         </Space>
-        {busy && !candidates && <Text type="secondary">Checking the libraries of the selected Dynawo…</Text>}
-        {candidates && (candidates.length ? (
+        {busy && !candidates && <Text type="secondary">Reading the libraries of the selected Dynawo…</Text>}
+        {candidates && (candidates.references.length ? (
           <Space wrap>
             <Text>Library</Text>
-            <Select showSearch style={{ width: 420 }} placeholder="library" value={lib}
-              options={candidates.map(c => ({ value: c, label: c }))} onChange={setLib} />
+            <Select showSearch style={{ width: 420 }} placeholder="library" value={lib} onChange={chooseLib}
+              options={[
+                { label: 'Fit a built-in model of the category', options: candidates.fitting.map(f => ({ value: f.lib, label: f.lib })) },
+                { label: 'Need their variables mapped', options: candidates.others.map(l => ({ value: l, label: l })) },
+              ]} />
+            {fitting && fitting.references.length > 1 && <>
+              <Text>generated as</Text>
+              <Select showSearch style={{ width: 300 }} value={reference} onChange={chooseReference}
+                options={fitting.references.map(r => ({ value: r, label: r }))} />
+            </>}
           </Space>
-        ) : <Alert type="info" showIcon description="No library of the selected Dynawo can be added to this category." />)}
+        ) : <Alert type="info" showIcon description="No built-in model of this category is in the selected Dynawo." />)}
+        {lib && !fitting && (
+          <Alert type="warning" showIcon description={`${lib} does not declare the names PowSyBl uses for this category:
+            map the variables of the built-in model it is generated as onto its own. Pick a built-in model that behaves
+            like it: what PowSyBl connects (frequency synchronization…) comes from that model.`} />
+        )}
+        {groups && (
+          <Space orientation="vertical" style={{ width: '100%' }} size={4}>
+            <Text>Generated as <Text type="secondary">(built-in models grouped by what PowSyBl connects, the most promising first)</Text></Text>
+            <Select style={{ width: '100%' }} value={reference} onChange={chooseReference} optionLabelProp="title"
+              options={groups.map(g => ({ value: g.reference, title: g.reference, disabled: !g.usable, label: groupLabel(g) }))} />
+          </Space>
+        )}
+        {busy && lib && !fitting && !info && <Text type="secondary">Reading what PowSyBl uses of the built-in models…</Text>}
+        {info && !fitting && (
+          <Table size="small" rowKey="name" pagination={false} scroll={{ y: 320 }}
+            dataSource={[...info.variables, ...info.parameters]}
+            columns={[
+              { title: `PowSyBl uses (${info.reference})`, dataIndex: 'name', width: 330 },
+              { title: 'As', dataIndex: 'kind', width: 120, render: (k: MappingRow['kind']) => <Text type="secondary">{kindLabel[k]}</Text> },
+              { title: lib, render: (_, row) => target(row) },
+            ]} />
+        )}
+        {checked && (checked.issues.length ? (
+          <Alert type="error" showIcon title="The checked job has errors" description={
+            <ul style={{ margin: 0, paddingLeft: 18 }}>{checked.issues.map(i => <li key={i.message}>{i.message}</li>)}</ul>} />
+        ) : (
+          <Alert type={checked.upgrade ? 'warning' : 'success'} showIcon
+            description={checked.upgrade
+              ? `No error against the ddb, but the job was ${checked.upgrade}.`
+              : `Generated, upgraded to Dynawo ${added.dynawo_version ?? ''} and checked against its ddb: no error.`} />
+        ))}
         <Radio.Group value={shared} onChange={e => setShared(e.target.value)} options={[
           { value: false, label: 'For this session' },
           { value: true, label: 'For all sessions' },
@@ -428,6 +581,12 @@ function AddModelDialog({ open, categories, onClose, onAdded, onRemoved }: {
             columns={[
               { title: 'Added model', dataIndex: 'lib' },
               { title: 'Category', dataIndex: 'category' },
+              {
+                title: 'Generated as', render: (_, m) => (m.needs_mapping
+                  ? <Tooltip title="Added by an earlier version of the GUI: not offered any more. Remove it and add it again.">
+                    <Tag color="warning">add it again</Tag></Tooltip>
+                  : m.reference),
+              },
               { title: 'Kept', dataIndex: 'shared', render: (s: boolean) => (s ? 'all sessions' : 'this session') },
               { title: '', width: 50, render: (_, m) => <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(m)} /> },
             ]} />
