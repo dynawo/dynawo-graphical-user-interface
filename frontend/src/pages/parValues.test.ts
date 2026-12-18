@@ -9,12 +9,12 @@
 //
 
 import { describe, expect, it } from 'vitest'
-import { valuesEqual } from './parValues'
+import { invalidValues, valueError, valuesEqual } from './parValues'
 
 describe('parameter value comparison', () => {
   it('compares numbers by value', () => {
     expect(valuesEqual('1e-3', '0.001', 'DOUBLE')).toBe(true)
-    expect(valuesEqual('2', '2.0', 'INT')).toBe(true)
+    expect(valuesEqual('2', '+2', 'INT')).toBe(true)
     expect(valuesEqual('2', '3', 'DOUBLE')).toBe(false)
   })
 
@@ -33,5 +33,33 @@ describe('parameter value comparison', () => {
     expect(valuesEqual('True', 'true', 'BOOL')).toBe(true)
     expect(valuesEqual('ABC', 'abc', 'STRING')).toBe(false)
     expect(valuesEqual('1e-3', '0.001', 'STRING')).toBe(false)
+  })
+
+  it('takes a value of the wrong type as a change, not as the number it starts with', () => {
+    expect(valuesEqual('2', '2.5', 'INT')).toBe(false)
+    expect(valuesEqual('2', '2.0', 'INT')).toBe(false)
+    expect(valuesEqual('2', '2abc', 'DOUBLE')).toBe(false)
+  })
+})
+
+describe('parameter value type check', () => {
+  it('accepts values fitting the type, and empty ones', () => {
+    for (const [v, t] of [['2', 'INT'], ['-3', 'INT'], ['1e-3', 'DOUBLE'], ['.5', 'DOUBLE'], ['', 'INT'], ['x', 'STRING']])
+      expect(valueError(v, t)).toBeNull()
+  })
+
+  it('refuses values not fitting the type', () => {
+    expect(valueError('2.5', 'INT')).toBe('Expected an integer')
+    expect(valueError('2.0', 'INT')).toBe('Expected an integer')
+    expect(valueError('1,5', 'DOUBLE')).toBe('Expected a number')
+  })
+
+  it('flags only the changed parameters whose value does not fit', () => {
+    const pars = [
+      { name: 'n', type: 'INT', value: '1' },
+      { name: 'x', type: 'DOUBLE', value: '2' },
+      { name: 'k', type: 'INT', value: '3' },
+    ]
+    expect(invalidValues(pars, { n: '1.5', x: '4', k: '3' })).toEqual({ n: 'Expected an integer' })
   })
 })

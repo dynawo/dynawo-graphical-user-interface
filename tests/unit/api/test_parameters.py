@@ -76,6 +76,17 @@ def test_edit_to_the_same_value_is_not_logged(case, client):
     assert client.get("/api/parameters/changelog").json() == []
 
 
+def test_value_of_the_wrong_type_is_refused_with_the_valid_ones(case, client):
+    response = client.put("/api/parameters/model/GEN1",
+                          json={"values": {"generator_ExcitationPu": "2.5", "generator_SNom": "2500"}})
+
+    assert response.status_code == 422
+    assert "generator_ExcitationPu" in response.json()["detail"]
+    assert _value(client, "GEN1", "generator_SNom") == "2000"
+    assert _value(client, "GEN1", "generator_ExcitationPu") == "1"
+    assert client.get("/api/parameters/changelog").json() == []
+
+
 def test_models_of_the_same_lib_are_listed(case, client):
     assert client.get("/api/parameters/model/GEN1").json()["same_lib"] == ["GEN1_BIS", "GEN2"]
     assert client.get("/api/parameters/model/LOAD1").json()["same_lib"] == []

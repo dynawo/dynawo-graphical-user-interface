@@ -27,6 +27,17 @@ def test_solver_set_of_the_chosen_job_is_edited(upload, client):
     assert client.get("/api/solver/is-modified", params={"jobs_file": JOBS}).json() == {"modified": True}
 
 
+def test_solver_value_of_the_wrong_type_is_refused(upload, client):
+    upload("jobs/network_and_solver.jobs", "par/network_and_solver.par")
+
+    response = client.put("/api/solver/parameters", params={"jobs_file": JOBS},
+                          json={"values": {"order": "1.5", "absAccuracy": "1e-6"}})
+
+    assert response.status_code == 422
+    pars = client.get("/api/solver/parameters", params={"jobs_file": JOBS}).json()["pars"]
+    assert {p["name"]: p["value"] for p in pars} == {"order": "2", "absAccuracy": ""}
+
+
 def test_unknown_job_is_404(upload, client):
     upload("jobs/network_and_solver.jobs", "par/network_and_solver.par")
 

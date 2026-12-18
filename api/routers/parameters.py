@@ -20,7 +20,7 @@ from api.session_store import UserSession
 from backend.jobs_parser import job_relative, read_network_par
 from backend.models import ChangeLogEntry, ParameterChange
 from backend.par_parser import macro_usage, parse_par, reference_names
-from backend.par_writer import set_references, write_par_values
+from backend.par_writer import check_values, set_references, write_par_values
 
 router = APIRouter(tags=["parameters"])
 
@@ -265,6 +265,8 @@ def apply_model_params(model_id: str, req: ApplyRequest, session: UserSession = 
     types = {p["name"]: p["type"] for p in par_set.get("pars", [])}
     # Only what the user changed travels to the other models, not the whole form.
     changed_vals = {k: v for k, v in req.values.items() if old_vals.get(k, "") != v}
+    if wrong := check_values(changed_vals, types):
+        raise HTTPException(status_code=422, detail=wrong)
     changed = _write_set(session, info["dyn_id"], info["parFile"], info["parId"], req.values, types)
 
     propagated: list[str] = []

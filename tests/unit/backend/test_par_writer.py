@@ -9,7 +9,9 @@
 #
 
 from backend.par_parser import parse_par
-from backend.par_writer import relocate_table_files, set_references, write_par_values
+import pytest
+
+from backend.par_writer import relocate_table_files, set_references, value_error, write_par_values
 
 FIXTURE = "par/macro_and_sets.par"
 
@@ -123,3 +125,20 @@ def test_par_becomes_an_iidm_reference_and_back(copy_data):
     assert "load_alpha" not in pars
     assert pars["load_P0Pu"] == {"name": "load_P0Pu", "type": "DOUBLE", "value": "", "shared": False}
     assert _value(par, "GEN1", "generator_SNom") == "2000"   # other sets untouched
+
+
+@pytest.mark.parametrize("value, ptype", [
+    ("2", "INT"), ("-3", "INT"), ("", "INT"),
+    ("1e-3", "DOUBLE"), (".5", "DOUBLE"), ("5.", "DOUBLE"), ("-2.5E+3", "DOUBLE"),
+    ("anything", "STRING"),
+])
+def test_value_fitting_its_type_has_no_error(value, ptype):
+    assert value_error(value, ptype) is None
+
+
+@pytest.mark.parametrize("value, ptype", [
+    ("2.5", "INT"), ("2.0", "INT"), ("1e3", "INT"), ("abc", "INT"),
+    ("2abc", "DOUBLE"), ("1,5", "DOUBLE"), ("e3", "DOUBLE"),
+])
+def test_value_not_fitting_its_type_is_told(value, ptype):
+    assert value_error(value, ptype)
