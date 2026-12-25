@@ -1,4 +1,4 @@
-pypowsybl==1.17.1
+pypowsybl==1.18.0
 pyyaml>=6.0.4,<7
 pandas>=2.3.3,<3
 fastapi>=0.162.5,<1
